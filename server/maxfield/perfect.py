@@ -38,6 +38,7 @@ hull triangulation plus backtracking feasibility search):
 """
 import time
 import functools
+import random
 
 import numpy as np
 
@@ -186,11 +187,12 @@ class _Link:
 
 
 class _Solver:
-    def __init__(self, P, time_limit, seed=None):
+    def __init__(self, P, time_limit, seed=None, variant=0):
         self.P = P
         self.n = len(P)
         self.start = time.time()
         self.deadline = self.start + max(0.5, float(time_limit))
+        self.variant = variant
         self.succ = {}
         self.fail = set()
         self._inside_cache = {}
@@ -347,6 +349,11 @@ class _Solver:
                      sum(len(g) * len(g) for g in groups), dist)
             cands.append((score, D, groups, child_tris))
         cands.sort(key=lambda x: x[0])
+        if self.variant == 1:
+            # least balanced first: tries to reach a deeper nesting tree
+            cands.reverse()
+        elif self.variant >= 2:
+            random.Random(20261214 + self.variant).shuffle(cands)
 
         for _, D, groups, child_tris in cands:
             g0, g1, g2 = groups
@@ -524,8 +531,41 @@ class _Solver:
 # ---------------------------------------------------------------------
 # Public entry points
 # ---------------------------------------------------------------------
+def _inside_xyz(P, x, y, a, b, c):
+    ax, ay = P[a]
+    bx, by = P[b]
+    cx, cy = P[c]
+    d1 = (x - bx) * (ay - by) - (ax - bx) * (y - by)
+    d2 = (x - cx) * (by - cy) - (bx - cx) * (y - cy)
+    d3 = (x - ax) * (cy - ay) - (cx - ax) * (y - ay)
+    neg = d1 < 0 or d2 < 0 or d3 < 0
+    pos = d1 > 0 or d2 > 0 or d3 > 0
+    return not (neg and pos)
+
+
+def _max_nesting_depth(P, fields):
+    """Max number of other fields covering a field's centroid."""
+    tris = []
+    for fl in fields:
+        for tri in fl:
+            tris.append((int(tri[0]), int(tri[1]), int(tri[2])))
+    max_depth = 0
+    for (a, b, c) in tris:
+        x = (P[a][0] + P[b][0] + P[c][0]) / 3.0
+        y = (P[a][1] + P[b][1] + P[c][1]) / 3.0
+        cnt = 0
+        for (a2, b2, c2) in tris:
+            if (a2, b2, c2) == (a, b, c):
+                continue
+            if _inside_xyz(P, x, y, a2, b2, c2):
+                cnt += 1
+        if cnt > max_depth:
+            max_depth = cnt
+    return max_depth
+
+
 def plan_perfect(portals_gno, portals, sbul=None, time_limit=6.0,
-                 seed=20261214, max_evals=None):
+                 seed=20261214, max_evals=None, target_layers=None):
     """Plan a perfect multi-field build order.
 
     Returns dict {order, fields, depends, orient, score}.
@@ -563,83 +603,121 @@ def plan_perfect(portals_gno, portals, sbul=None, time_limit=6.0,
     for tri in groups:
         groups[tri].sort()
 
-    solver = _Solver(P, time_limit)
-    seq = solver.plan(hull_tris, groups, None)
-    if len(seq) != 3 * n - h - 3:
-        raise PerfectError(
-            '完美划分边数异常：{0} != {1}'.format(len(seq), 3 * n - h - 3))
-    orient = {l.key(): (l.o, l.d) for l in seq}
-    order = [(l.o, l.d) for l in seq]
+    def build_info(seq):
+        if len(seq) != 3 * n - h - 3:
+            raise PerfectError(
+                '完美划分边数异常：{0} != {1}'.format(len(seq), 3 * n - h - 3))
+        orient = {l.key(): (l.o, l.d) for l in seq}
+        order = [(l.o, l.d) for l in seq]
 
-    # Out-degree limit check (8 normally, 24 for SBUL portals)
-    out_deg = {}
-    in_deg = {}
-    for (o, d) in order:
-        out_deg[o] = out_deg.get(o, 0) + 1
-        in_deg[d] = in_deg.get(d, 0) + 1
-    for i in range(n):
-        limit = _OUTGOING_LIMIT_SBUL if (sbul and sbul[i]) else _OUTGOING_LIMIT
-        if out_deg.get(i, 0) > limit:
-            raise PerfectError('portal #{0} 出度超过上限'.format(i))
-    max_key = 0
-    max_in = 0
-    for i in range(n):
-        din = in_deg.get(i, 0)
-        max_in = max(max_in, din)
-        need = din - int(portals[i].get('keys', 0))
-        if need > max_key:
-            max_key = need
-    score = (max_key, max_in, max(out_deg.values()) if out_deg else 0)
+        # Out-degree limit check (8 normally, 24 for SBUL portals)
+        out_deg = {}
+        in_deg = {}
+        for (o, d) in order:
+            out_deg[o] = out_deg.get(o, 0) + 1
+            in_deg[d] = in_deg.get(d, 0) + 1
+        for i in range(n):
+            limit = _OUTGOING_LIMIT_SBUL if (sbul and sbul[i]) else _OUTGOING_LIMIT
+            if out_deg.get(i, 0) > limit:
+                raise PerfectError('portal #{0} 出度超过上限'.format(i))
+        max_key = 0
+        max_in = 0
+        for i in range(n):
+            din = in_deg.get(i, 0)
+            max_in = max(max_in, din)
+            need = din - int(portals[i].get('keys', 0))
+            if need > max_key:
+                max_key = need
+        score = (max_key, max_in, max(out_deg.values()) if out_deg else 0)
 
-    # Fields created by each link (Ingress rule: on each side of the new
-    # link, the largest triangle among portals already linked to both
-    # endpoints is completed).
-    adj = [set() for _ in range(n)]
-    fields_for_link = []
-    depends_for_link = []
-    for (o, d) in order:
-        cand = adj[o] & adj[d]
-        left = []
-        right = []
-        for w in cand:
-            cr = _cross(P, o, d, w)
-            if cr > 0:
-                left.append((abs(cr), w))
-            elif cr < 0:
-                right.append((abs(cr), w))
-        fields = []
-        for group in (left, right):
-            if group:
-                group.sort()
-                w = group[-1][1]
-                fields.append((o, d, w))
-        fields_for_link.append(fields)
-        deps = []
-        for (fo, fd, fw) in fields:
-            for a, b in ((fo, fw), (fd, fw)):
-                k = (a, b) if a < b else (b, a)
-                e = orient[k]
-                if e not in deps:
-                    deps.append(e)
-        depends_for_link.append(deps)
-        adj[o].add(d)
-        adj[d].add(o)
+        # Fields created by each link (Ingress rule: on each side of the new
+        # link, the largest triangle among portals already linked to both
+        # endpoints is completed).
+        adj = [set() for _ in range(n)]
+        fields_for_link = []
+        depends_for_link = []
+        for (o, d) in order:
+            cand = adj[o] & adj[d]
+            left = []
+            right = []
+            for w in cand:
+                cr = _cross(P, o, d, w)
+                if cr > 0:
+                    left.append((abs(cr), w))
+                elif cr < 0:
+                    right.append((abs(cr), w))
+            fields = []
+            for group in (left, right):
+                if group:
+                    group.sort()
+                    w = group[-1][1]
+                    fields.append((o, d, w))
+            fields_for_link.append(fields)
+            deps = []
+            for (fo, fd, fw) in fields:
+                for a, b in ((fo, fw), (fd, fw)):
+                    k = (a, b) if a < b else (b, a)
+                    e = orient[k]
+                    if e not in deps:
+                        deps.append(e)
+            depends_for_link.append(deps)
+            adj[o].add(d)
+            adj[d].add(o)
 
-    return {
-        'order': order,
-        'fields': fields_for_link,
-        'depends': depends_for_link,
-        'orient': orient,
-        'score': score,
-    }
+        depth = _max_nesting_depth(P, fields_for_link)
+        return {
+            'order': order,
+            'fields': fields_for_link,
+            'depends': depends_for_link,
+            'orient': orient,
+            'score': score,
+            'depth': depth,
+            'layers': (depth + 1) if depth else 0,
+        }
+
+    # target_layers is a best-effort nesting-depth preference: the first
+    # valid solution is returned unless it misses the target, in which case
+    # a few alternate divider orderings are tried within the time budget.
+    deadline = time.time() + max(0.5, float(time_limit))
+    attempts = 1 if target_layers is None else 6
+    best = None
+    last_error = None
+    for variant in range(attempts):
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            break
+        if target_layers is None or variant == 0:
+            slice_limit = remaining
+        else:
+            slice_limit = max(0.5, remaining / (attempts - variant))
+        solver = _Solver(P, slice_limit, seed=seed, variant=variant)
+        try:
+            seq = solver.plan(hull_tris, groups, None)
+            info = build_info(seq)
+        except PerfectError as exc:
+            last_error = exc
+            continue
+        if target_layers is None or info['layers'] == target_layers:
+            return info
+        if best is None or (
+                abs(info['layers'] - target_layers)
+                < abs(best['layers'] - target_layers)):
+            best = info
+    if best is not None:
+        return best
+    if last_error is not None:
+        raise last_error
+    raise PerfectError('找不到无交叉且合法的完美多重连接顺序')
 
 
-def build_perfect_plan(plan, time_limit=6.0, seed=20261214):
+def build_perfect_plan(plan, time_limit=6.0, seed=20261214,
+                       target_layers=None):
     """Fill ``plan.graph`` with a perfect multi-field plan."""
     portals = plan.portals
     sbul = [bool(p.get('sbul')) for p in portals]
     info = plan_perfect(plan.portals_gno, portals, sbul,
-                        time_limit=time_limit, seed=seed)
+                        time_limit=time_limit, seed=seed,
+                        target_layers=target_layers)
     order = info['order']
     graph = plan.graph
     graph.remove_edges_from(list(graph.edges))
@@ -663,39 +741,17 @@ def build_perfect_plan(plan, time_limit=6.0, seed=20261214):
     # Nesting depth (max number of other fields strictly containing a
     # field centroid, +1) for the stats card; perfect plans have no
     # first-generation field tree, so provide a tiny stand-in node.
-    try:
-        P = [(float(p[0]), float(p[1])) for p in plan.portals_gno]
-        tris = []
-        for fl in info['fields']:
-            for tri in fl:
-                tris.append((int(tri[0]), int(tri[1]), int(tri[2])))
-        max_depth = 0
-
-        def inside_xyz(x, y, a, b, c):
-            ax, ay = P[a]
-            bx, by = P[b]
-            cx, cy = P[c]
-            d1 = (x - bx) * (ay - by) - (ax - bx) * (y - by)
-            d2 = (x - cx) * (by - cy) - (bx - cx) * (y - cy)
-            d3 = (x - ax) * (cy - ay) - (cx - ax) * (y - ay)
-            neg = d1 < 0 or d2 < 0 or d3 < 0
-            pos = d1 > 0 or d2 > 0 or d3 > 0
-            return not (neg and pos)
-
-        for (a, b, c) in tris:
-            x = (P[a][0] + P[b][0] + P[c][0]) / 3.0
-            y = (P[a][1] + P[b][1] + P[c][1]) / 3.0
-            cnt = 0
-            for (a2, b2, c2) in tris:
-                if (a2, b2, c2) == (a, b, c):
-                    continue
-                if inside_xyz(x, y, a2, b2, c2):
-                    cnt += 1
-            if cnt > max_depth:
-                max_depth = cnt
-        node = _FieldNode(depth=max_depth)
-        graph.firstgen_fields = [node]
-    except Exception:
+    depth = info.get('depth')
+    if depth is None:
+        try:
+            P = [(float(p[0]), float(p[1])) for p in plan.portals_gno]
+            depth = _max_nesting_depth(P, info['fields'])
+            info['depth'] = depth
+        except Exception:
+            depth = None
+    if depth is not None:
+        graph.firstgen_fields = [_FieldNode(depth=depth)]
+    else:
         graph.firstgen_fields = None
     return info
 

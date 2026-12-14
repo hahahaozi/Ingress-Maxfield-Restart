@@ -1321,14 +1321,23 @@ def run(portals_text, params, progress=None, outdir=None,
                 '完美多重按全局完美划分自动生成，区域约束不参与；已忽略。')
         report(0.08, 'building perfect multi-field')
         t_perf = time.time()
+        target_layers = int(params.get('layers', 5))
         try:
             info = build_perfect_plan(
-                plan, time_limit=float(params.get('perfect_time_limit', 120)))
+                plan, time_limit=float(params.get('perfect_time_limit', 120)),
+                target_layers=target_layers)
             print('[plan] perfect multi-field built in {0:.1f}s '
                   '(links={1} fields={2} score={3})'.format(
                       time.time() - t_perf, len(info['order']),
                       sum(len(f) for f in info['fields']), info['score']),
                   flush=True)
+            actual_layers = info.get('layers')
+            if (actual_layers is not None
+                    and actual_layers != target_layers):
+                warnings.append(
+                    '完美多重在当前点群几何下最大嵌套层数为 {0} 层，'
+                    '未达到目标 {1} 层；已使用最接近的完美方案。'
+                    .format(actual_layers, target_layers))
         except PerfectError as exc:
             warnings.append(
                 '无法生成完美多重方案（{0}）；已改用「最大化」模式生成。'

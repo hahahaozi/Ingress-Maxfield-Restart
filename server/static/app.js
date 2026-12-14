@@ -2419,9 +2419,9 @@
   }
 
   function syncModeInputs() {
-    // 完美多重已改为按参考实现的完美划分算法（不再有 3–6 层选项）。
+    // 完美多重按目标嵌套层数（3–6）在等价完美划分中择优；其它模式不显示。
     const wrap = $('#layers-wrap');
-    if (wrap) wrap.hidden = true;
+    if (wrap) wrap.hidden = ($('#mode').value || 'maximize') !== 'perfect';
   }
 
   function restoreForm() {

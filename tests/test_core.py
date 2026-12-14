@@ -213,6 +213,26 @@ class PlanBuildTest(unittest.TestCase):
             for dep in (link.get('depends_links') or []):
                 self.assertLess(int(dep), int(link['order']))
 
+    def test_perfect_layers_target_best_effort(self):
+        with open(EXAMPLE, encoding='utf-8') as fin:
+            full_text = fin.read()
+        base = {
+            'mode': 'perfect',
+            'num_agents': 1,
+            'num_field_iterations': 10,
+            'num_cpus': 1,
+            'output_csv': False,
+            'images': False,
+            'step_plots': False,
+            'perfect_time_limit': 30,
+        }
+        hit = run(full_text, dict(base, layers=6))
+        self.assertEqual(hit['stats']['layers'], 6)
+        self.assertFalse(any('未达到目标 6 层' in w for w in hit['warnings']))
+        miss = run(full_text, dict(base, layers=3))
+        self.assertNotEqual(miss['stats']['layers'], 3)
+        self.assertTrue(any('未达到目标 3 层' in w for w in miss['warnings']))
+
     def test_small_plan_is_consistent_and_json_safe(self):
         params = {
             'num_agents': 2,

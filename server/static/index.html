@@ -70,7 +70,7 @@ placeholder="用一句话描述需求，例如：用完美多重模式，3 个�
 
       <fieldset class="params">
         <legend>计算参数</legend>
-        <label class="span2">生成模式<span class="tip" tabindex="0" aria-label="模式说明">!<span class="tip-body">当前定位最大化：经典 Maxfield 随机搜索，AP 优先（默认）。<br><br>多重模式会引导 field 分裂时的“插入 portal”选择：<br>· 单顶点多重：优先在共享顶点附近插入，形成单顶点嵌套；<br>· 双顶点多重：优先在对面边附近插入，形成共享边的嵌套；<br>· 三顶点多重：优先插在面形心附近，三层嵌套更均衡；<br>· 完美多重：按 Nuullll/multi-field 的完美划分定义构建——每个内点恰好与三个互邻顶点成场并位于其三角形内，按合法顺序施工、每条 link 两侧各形成最大 field（全局确定性求解、不随机搜索；求解失败时提示并改用最大化）。<br><br>单/双/三顶点多重是启发式模板，不保证数学最优；AP 仍会如实统计。</span></span>
+        <label class="span2">生成模式<span class="tip" tabindex="0" aria-label="模式说明">!<span class="tip-body">当前定位最大化：经典 Maxfield 随机搜索，AP 优先（默认）。<br><br>多重模式会引导 field 分裂时的“插入 portal”选择：<br>· 单顶点多重：优先在共享顶点附近插入，形成单顶点嵌套；<br>· 双顶点多重：优先在对面边附近插入，形成共享边的嵌套；<br>· 三顶点多重：优先插在面形心附近，三层嵌套更均衡；<br>· 完美多重：按 Nuullll/multi-field 的完美划分定义构建——每个内点恰好与三个互邻顶点成场并位于其三角形内，按合法顺序施工、每条 link 两侧各形成最大 field（可配合「完美多重 几重」在等价完美划分中择优；求解失败时提示并改用最大化）。<br><br>单/双/三顶点多重是启发式模板，不保证数学最优；AP 仍会如实统计。</span></span>
           <select id="mode">
             <option value="maximize">当前定位最大化</option>
             <option value="single">单顶点多重</option>
@@ -79,7 +79,7 @@ placeholder="用一句话描述需求，例如：用完美多重模式，3 个�
             <option value="perfect">完美多重</option>
           </select>
         </label>
-        <label id="layers-wrap" class="span2" hidden>完美层数 x<span class="hint">嵌套层数 3–6</span>
+        <label id="layers-wrap" class="span2" hidden>完美多重 几重<span class="tip" tabindex="0" aria-label="完美多重 几重说明">!<span class="tip-body">选择完美多重时生效：目标嵌套层数（3–6）。<br><br>完美多重按 Nuullll 完美划分定义求解；求解器会在多个等价完美划分中优先寻找嵌套层数等于目标值的方案。<br><br>如果当前点群几何下无法达到目标层数，会使用最接近的完美方案，并在结果警告里提示实际层数。</span></span><span class="hint">目标嵌套层数 3–6</span>
           <select id="layers">
             <option value="3">3 重</option>
             <option value="4">4 重</option>
@@ -351,6 +351,6 @@ placeholder="用一句话描述需求，例如：用完美多重模式，3 个�
   </div>
 </div>
 
-<script src="/static/app.js?v=51"></script>
+<script src="/static/app.js?v=52"></script>
 </body>
 </html>
