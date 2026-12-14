@@ -686,14 +686,15 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
     # Agent assignments
     #
     assignments = []
-    last_dest = {}
+    team_prev = None
     for order, ass in enumerate(plan.assignments):
         agent = _as_int(ass['agent'])
         origin = _as_int(ass['location'])
         dest = _as_int(ass['link'])
         walk = 0
-        if agent in last_dest:
-            walk = _as_int(plan.portals_dists[last_dest[agent], origin])
+        # 多人一起：队伍沿同一条路线移动，步行距离按上一条 link 的终点算。
+        if team_prev is not None:
+            walk = _as_int(plan.portals_dists[team_prev, origin])
         assignments.append({
             'order': order,
             'agent': agent,
@@ -703,7 +704,7 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
             'depart': _as_float(ass['depart']),
             'walk_m': walk,
         })
-        last_dest[agent] = dest
+        team_prev = dest
     #
     # Key preparation
     #
@@ -1074,31 +1075,31 @@ def _linearize_build_order(plan, max_segments=10):
 
 
 def _linear_assignments(plan, num_agents):
-    """Assign the linear build order to agents as contiguous chunks.
+    """多人一起：同一路线、同一条时间轴，link 轮流分给各探员。
 
-    Each agent keeps a single walking route over its own consecutive
-    chunk, so the team never walks back and forth between segments.
-    Walking speed 1 m/s and 30 s per link mirror ``Plan.route_agents``.
+    不是把 build order 切成连续几段各做一段；而是队伍一起走完整个
+    顺序，第 1 条 link 给 1 号、第 2 条给 2 号……所有人全程参与。
+    时间轴按全局顺序推进（步行 1 m/s、每条 link 30 s），与
+    ``Plan.route_agents`` 的计时口径一致。
     """
     graph = plan.graph
     ordered = sorted(graph.edges,
                      key=lambda edge: graph.edges[edge]['order'])
     count = max(1, int(num_agents))
-    chunk = max(1, len(ordered) // count)
-    clock = [0.0] * count
-    position = [None] * count
+    clock = 0.0
+    team_pos = None
     assignments = []
     for index, (origin, dest) in enumerate(ordered):
-        agent = min(count - 1, index // chunk)
-        if position[agent] is None:
+        agent = index % count
+        if team_pos is None:
             walk = 0.0
             arrive = 0.0
         else:
-            walk = float(plan.portals_dists[position[agent], origin])
-            arrive = clock[agent] + walk / _WALK_SPEED_MPS
+            walk = float(plan.portals_dists[team_pos, origin])
+            arrive = clock + walk / _WALK_SPEED_MPS
         depart = arrive + _LINK_BUILD_S
-        clock[agent] = depart
-        position[agent] = dest
+        clock = depart
+        team_pos = dest
         assignments.append({
             'agent': int(agent),
             'location': int(origin),

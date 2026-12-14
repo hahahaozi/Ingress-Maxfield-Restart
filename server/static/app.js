@@ -46,6 +46,7 @@
   function applyTheme(pref) {
     const resolved = resolveTheme(pref);
     document.documentElement.dataset.theme = resolved;
+    syncCanvasTheme();
     try { localStorage.setItem(THEME_KEY, pref || 'auto'); } catch (e) {}
   }
   // 点是否在三角形内（含边界）。用于「field 层数」悬停提示。
@@ -211,12 +212,75 @@
   // ---------------------------------------------------------------------------
   // 离散高对比配色：不再用渐变，建造顺序按序号分档，同一档同色（便于打印/色弱）
   // ---------------------------------------------------------------------------
-  const PALETTE = ['#ff5252', '#ffb300', '#ffe14d', '#69f0ae', '#18ffff',
-    '#40c4ff', '#536dfe', '#d500f9', '#ff6ec7', '#b2ff59'];
-  const paletteColor = (t) => PALETTE[clamp(Math.floor((t || 0) * PALETTE.length),
+  // 画布配色：深色/浅色两套。切换主题时同步调色板，避免浅色主题下
+  // 沿用深色高饱和色/白字导致看不清。
+  const CANVAS = {
+    dark: {
+      bg: '#070910',
+      grid: 'rgba(90, 104, 150, 0.16)', axis: 'rgba(140, 152, 190, 0.55)',
+      field: ['#ff5252', '#ffb300', '#ffe14d', '#69f0ae', '#18ffff',
+        '#40c4ff', '#536dfe', '#d500f9', '#ff6ec7', '#b2ff59'],
+      link: ['#ff5252', '#ffb300', '#ffe14d', '#69f0ae', '#18ffff',
+        '#40c4ff', '#536dfe', '#d500f9', '#ff6ec7', '#b2ff59'],
+      layers: ['#5b8cff', '#b26bff', '#ffa23e', '#39d98a', '#ff6b8a'],
+      portalOut: '#ff6ec7', portalOutHalo: 'rgba(255, 110, 199, 0.8)',
+      portal: '#4dd0e1', portalHalo: 'rgba(77, 208, 225, 0.7)',
+      portalEdge: 'rgba(255, 255, 255, 0.5)', portalEdgeHover: '#ffffff',
+      portalLabel: 'rgba(226, 231, 255, 0.8)',
+      selected: '#a48bff',
+      selFill: 'rgba(124, 92, 255, ', selStroke: '#8b6eff',
+      routeHalo: 'rgba(8, 10, 16, 0.55)', route: 'rgba(255, 176, 64, 0.92)',
+      itinHalo: 'rgba(8, 10, 16, 0.55)', itin: 'rgba(255, 112, 200, 0.95)',
+      itinEnd: '#ff7048', itinEndEdge: 'rgba(8, 10, 16, 0.85)',
+      waypoint: '#ffffff', waypointEdge: 'rgba(255, 77, 109, 0.95)',
+      waypointText: '#ff4d6d',
+      stepRing: 'rgba(255, 255, 255, 0.95)', stepText: 'rgba(255, 255, 255, 0.95)',
+      probeFill: 'rgba(255, 255, 255, .85)', probeStroke: '#7c5cff',
+      probeBg: 'rgba(10, 12, 22, .82)', probeText: '#ffffff',
+      tileDim: 'rgba(7, 9, 16, 0.55)',
+    },
+    light: {
+      bg: '#eef1f7',
+      grid: 'rgba(60, 72, 110, 0.16)', axis: 'rgba(45, 55, 85, 0.62)',
+      field: ['#e11d48', '#ea580c', '#ca8a04', '#16a34a', '#0891b2',
+        '#2563eb', '#7c3aed', '#db2777', '#dc2626', '#65a30d'],
+      link: ['#f43f5e', '#f97316', '#eab308', '#22c55e', '#06b6d4',
+        '#3b82f6', '#8b5cf6', '#ec4899', '#f59e0b', '#ef4444'],
+      layers: ['#2563eb', '#7c3aed', '#c2410c', '#15803d', '#be123c'],
+      portalOut: '#be185d', portalOutHalo: 'rgba(190, 24, 93, 0.45)',
+      portal: '#0e7490', portalHalo: 'rgba(14, 116, 144, 0.4)',
+      portalEdge: 'rgba(15, 23, 42, 0.45)', portalEdgeHover: '#0f172a',
+      portalLabel: 'rgba(30, 41, 59, 0.78)',
+      selected: '#6d28d9',
+      selFill: 'rgba(109, 40, 217, ', selStroke: '#6d28d9',
+      routeHalo: 'rgba(255, 255, 255, 0.85)', route: 'rgba(194, 65, 12, 0.92)',
+      itinHalo: 'rgba(255, 255, 255, 0.85)', itin: 'rgba(190, 24, 93, 0.9)',
+      itinEnd: '#c2410c', itinEndEdge: 'rgba(255, 255, 255, 0.9)',
+      waypoint: '#ffffff', waypointEdge: 'rgba(185, 28, 28, 0.95)',
+      waypointText: '#b91c1c',
+      stepRing: 'rgba(15, 23, 42, 0.9)', stepText: 'rgba(15, 23, 42, 0.95)',
+      probeFill: 'rgba(15, 23, 42, .85)', probeStroke: '#6d28d9',
+      probeBg: 'rgba(255, 255, 255, .95)', probeText: '#0f172a',
+      tileDim: 'rgba(255, 255, 255, 0.55)',
+    },
+  };
+  let PALETTE = CANVAS.dark.field;
+  let LINK_PALETTE = CANVAS.dark.link;
+  let LAYER_COLORS = CANVAS.dark.layers;
+  function canvasTheme() {
+    return document.documentElement.dataset.theme === 'light'
+      ? CANVAS.light : CANVAS.dark;
+  }
+  function syncCanvasTheme() {
+    const t = canvasTheme();
+    PALETTE = t.field;
+    LINK_PALETTE = t.link;
+    LAYER_COLORS = t.layers;
+  }
+  const paletteField = (t) => PALETTE[clamp(Math.floor((t || 0) * PALETTE.length),
     0, PALETTE.length - 1)];
-  // 层数着色（目标 7）：按 field 嵌套深度 1 层/2 层/3 层… 着色
-  const LAYER_COLORS = ['#5b8cff', '#b26bff', '#ffa23e', '#39d98a', '#ff6b8a'];
+  const paletteLink = (t) => LINK_PALETTE[clamp(Math.floor((t || 0) * LINK_PALETTE.length),
+    0, LINK_PALETTE.length - 1)];
   const hexAlpha = (hex, a) => {
     const r = parseInt(hex.slice(1, 3), 16);
     const g = parseInt(hex.slice(3, 5), 16);
@@ -1072,7 +1136,7 @@
         }
       }
       if (drawn) {
-        this.ctx.fillStyle = 'rgba(7, 9, 16, 0.55)';
+        this.ctx.fillStyle = canvasTheme().tileDim;
         this.ctx.fillRect(0, 0, this.w, this.h);
       }
     }
@@ -1090,7 +1154,7 @@
       const ctx = this.ctx;
       ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       ctx.clearRect(0, 0, this.w, this.h);
-      ctx.fillStyle = '#070910';
+      ctx.fillStyle = canvasTheme().bg;
       ctx.fillRect(0, 0, this.w, this.h);
       this.drawTiles();
       this.drawGrid();
@@ -1131,8 +1195,8 @@
       const y0 = Math.ceil(br.y / step) * step;
       const y1 = tl.y;
       ctx.save();
-      ctx.strokeStyle = 'rgba(90, 104, 150, 0.16)';
-      ctx.fillStyle = 'rgba(140, 152, 190, 0.55)';
+      ctx.strokeStyle = canvasTheme().grid;
+      ctx.fillStyle = canvasTheme().axis;
       ctx.lineWidth = 1;
       ctx.font = '10px ui-monospace, Consolas, monospace';
       for (let x = x0; x <= x1; x += step) {
@@ -1155,11 +1219,11 @@
     }
 
     fieldColor(t) {
-      return paletteColor(t);
+      return paletteField(t);
     }
 
     linkColor(t) {
-      return paletteColor(t);
+      return paletteLink(t);
     }
 
     drawFields(result, maxOrder, highlightOrder) {
@@ -1239,7 +1303,7 @@
             const [px, py] = this.project(p.x, p.y);
             ctx.beginPath();
             ctx.arc(px, py, 9, 0, Math.PI * 2);
-            ctx.strokeStyle = '#ffffff';
+            ctx.strokeStyle = canvasTheme().stepRing;
             ctx.lineWidth = 2;
             ctx.stroke();
           });
@@ -1263,10 +1327,10 @@
           if (idx === 0) ctx.moveTo(sx, sy);
           else ctx.lineTo(sx, sy);
         });
-        ctx.strokeStyle = 'rgba(8, 10, 16, 0.55)';
+        ctx.strokeStyle = canvasTheme().routeHalo;
         ctx.lineWidth = 5.2;
         ctx.stroke();
-        ctx.strokeStyle = 'rgba(255, 176, 64, 0.92)';
+        ctx.strokeStyle = canvasTheme().route;
         ctx.lineWidth = 2.2;
         ctx.stroke();
       });
@@ -1294,10 +1358,10 @@
           if (idx === 0) ctx.moveTo(sx, sy);
           else ctx.lineTo(sx, sy);
         });
-        ctx.strokeStyle = 'rgba(8, 10, 16, 0.55)';
+        ctx.strokeStyle = canvasTheme().itinHalo;
         ctx.lineWidth = 6;
         ctx.stroke();
-        ctx.strokeStyle = item.color || 'rgba(255, 112, 200, 0.95)';
+        ctx.strokeStyle = item.color || canvasTheme().itin;
         ctx.lineWidth = 3;
         ctx.stroke();
         // 起点 / 终点圆点
@@ -1306,9 +1370,9 @@
           const [sx, sy] = this.project(pt[0], pt[1]);
           ctx.beginPath();
           ctx.arc(sx, sy, 6, 0, Math.PI * 2);
-          ctx.fillStyle = item.color || '#ff7048';
+          ctx.fillStyle = item.color || canvasTheme().itinEnd;
           ctx.fill();
-          ctx.strokeStyle = 'rgba(8, 10, 16, 0.85)';
+          ctx.strokeStyle = canvasTheme().itinEndEdge;
           ctx.lineWidth = 1.5;
           ctx.stroke();
         });
@@ -1319,12 +1383,12 @@
           const [sx, sy] = this.project(x, y);
           ctx.beginPath();
           ctx.arc(sx, sy, 6, 0, Math.PI * 2);
-          ctx.fillStyle = '#ffffff';
+          ctx.fillStyle = canvasTheme().waypoint;
           ctx.fill();
-          ctx.strokeStyle = 'rgba(255, 77, 109, 0.95)';
+          ctx.strokeStyle = canvasTheme().waypointEdge;
           ctx.lineWidth = 2;
           ctx.stroke();
-          ctx.fillStyle = '#ff4d6d';
+          ctx.fillStyle = canvasTheme().waypointText;
           ctx.font = '700 11px ui-monospace, Consolas, monospace';
           ctx.textAlign = 'center';
           ctx.fillText(String(idx + 1), sx, sy - 12);
@@ -1420,12 +1484,12 @@
       ctx.save();
       ctx.beginPath();
       ctx.arc(sx, sy, 12, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+      ctx.strokeStyle = canvasTheme().stepRing;
       ctx.lineWidth = 2;
       ctx.setLineDash([4, 3]);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+      ctx.fillStyle = canvasTheme().stepText;
       ctx.font = 'bold 11px ui-monospace, Consolas, monospace';
       ctx.fillText('A' + (ass.agent + 1), sx + 14, sy - 10);
       ctx.restore();
@@ -1590,7 +1654,7 @@
     drawSelection() {
       if (!this.selMode) return;
       const ctx = this.ctx;
-      const stroke = 'rgba(164, 139, 255, 0.95)';
+      const stroke = canvasTheme().selStroke;
       const drawShape = (s, alpha, dashed) => {
         if (!s) return;
         ctx.save();
@@ -1610,7 +1674,7 @@
           ctx.closePath();
         }
         // 约 40% 透明度填充（目标 7 需求），描边保持不透明
-        ctx.fillStyle = `rgba(124, 92, 255, ${alpha})`;
+        ctx.fillStyle = canvasTheme().selFill + alpha + ')';
         ctx.fill();
         ctx.setLineDash(dashed ? [7, 5] : []);
         ctx.strokeStyle = stroke;
@@ -1628,7 +1692,7 @@
         ctx.arc(hx, hy, 4.5, 0, Math.PI * 2);
         ctx.fillStyle = '#fff';
         ctx.fill();
-        ctx.strokeStyle = '#8b6eff';
+        ctx.strokeStyle = canvasTheme().selStroke;
         ctx.lineWidth = 1.6;
         ctx.stroke();
       });
@@ -1650,23 +1714,23 @@
         const hovered = this.hover && this.hover.i === p.i;
         ctx.beginPath();
         ctx.arc(sx, sy, hull ? 6 : 4.2, 0, Math.PI * 2);
-        ctx.fillStyle = hull ? '#ff6ec7' : '#4dd0e1';
-        ctx.shadowColor = hull ? 'rgba(255, 110, 199, 0.8)' : 'rgba(77, 208, 225, 0.7)';
+        ctx.fillStyle = hull ? canvasTheme().portalOut : canvasTheme().portal;
+        ctx.shadowColor = hull ? canvasTheme().portalOutHalo : canvasTheme().portalHalo;
         ctx.shadowBlur = hovered ? 16 : 6;
         ctx.fill();
         ctx.shadowBlur = 0;
         ctx.lineWidth = 1.1;
-        ctx.strokeStyle = hovered ? '#fff' : 'rgba(255, 255, 255, 0.5)';
+        ctx.strokeStyle = hovered ? canvasTheme().portalEdgeHover : canvasTheme().portalEdge;
         ctx.stroke();
         if (this.selected.has(p.i)) {
           ctx.beginPath();
           ctx.arc(sx, sy, 9, 0, Math.PI * 2);
-          ctx.strokeStyle = '#a48bff';
+          ctx.strokeStyle = canvasTheme().selected;
           ctx.lineWidth = 1.6;
           ctx.stroke();
         }
         if (this.portals.length <= 120) {
-          ctx.fillStyle = 'rgba(226, 231, 255, 0.8)';
+          ctx.fillStyle = canvasTheme().portalLabel;
           ctx.fillText(String(p.i), sx + 6, sy - 6);
         }
       });
@@ -1699,7 +1763,7 @@
       legend.innerHTML = layerMode ? `
         <div>field 层数（浅 → 深，共 ${LAYER_COLORS.length} 档）</div>
         <div class="legend-swatches">${layerSwatches}</div>
-        <div style="margin-top:4px;color:#9aa7c7">点击地图任意位置显示该处层数</div>
+        <div style="margin-top:4px;color:var(--muted)">点击地图任意位置显示该处层数</div>
         <div style="margin-top:6px">
           <span class="chip out">粉</span>
           <span class="chip in">青</span> portal
@@ -1711,7 +1775,7 @@
           <span class="chip out">粉</span>
           <span class="chip in">青</span> portal
         </div>
-        ${r.under_field_violations ? `<div style="margin-top:6px;color:#ff8d9c">红虚线 = Field 内超长 link</div>` : ''}
+        ${r.under_field_violations ? `<div style="margin-top:6px;color:var(--err)">红虚线 = Field 内超长 link</div>` : ''}
       `;
     }
 
@@ -1772,17 +1836,17 @@
       ctx.save();
       ctx.beginPath();
       ctx.arc(sx, sy, 6, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(255, 255, 255, .85)';
+      ctx.fillStyle = canvasTheme().probeFill;
       ctx.fill();
       ctx.lineWidth = 2;
-      ctx.strokeStyle = '#7c5cff';
+      ctx.strokeStyle = canvasTheme().probeStroke;
       ctx.stroke();
       const label = this.layerProbe.depth + ' 层';
       ctx.font = '600 12px system-ui, sans-serif';
       const tw = ctx.measureText(label).width;
-      ctx.fillStyle = 'rgba(10, 12, 22, .82)';
+      ctx.fillStyle = canvasTheme().probeBg;
       ctx.fillRect(sx + 10, sy - 16, tw + 10, 20);
-      ctx.fillStyle = '#fff';
+      ctx.fillStyle = canvasTheme().probeText;
       ctx.fillText(label, sx + 15, sy - 2);
       ctx.restore();
     }
@@ -3201,7 +3265,7 @@
         <table class="grid"><thead><tr><th>顺序</th><th>link</th><th>长度</th><th>被此面覆盖</th></tr></thead><tbody>
         ${bad.map((l) => `<tr class="violation"><td>#${l.order + 1}</td>
           <td>${l.o} → ${l.d}</td><td>${fmtMeters(l.length_m)}</td>
-          <td>${(l.covered_by || []).map((f) => 'face ' + f).join(', ') || '-'}</td></tr>`).join('')}
+          <td>${Array.isArray(l.covered_by) ? l.covered_by.map((f) => 'face ' + f).join(', ') : (l.covered_by == null ? '-' : 'face ' + l.covered_by)}</td></tr>`).join('')}
         </tbody></table>`;
     } else {
       pane.innerHTML += `<p class="muted small" style="margin-top:12px">✔ 没有 link 违反「Field 下 Link 上限」（${fmtMeters(result.meta.params.under_field_limit || 0)}；0 = 未检测）。</p>`;
@@ -3215,7 +3279,7 @@
       pane.innerHTML += `<p class="muted small">现有 key 已足够，无需额外准备。</p>`;
     } else {
       pane.innerHTML += `<table class="grid"><thead><tr><th>portal</th><th>需要</th><th>现有</th><th>待准备</th></tr></thead><tbody>
-        ${need.map((k) => `<tr><td>${esc(k.name)}</td><td>${fmtInt(k.needed)}</td><td>${fmtInt(k.have)}</td><td style="color:#ffb84d">${fmtInt(k.remaining)}</td></tr>`).join('')}
+        ${need.map((k) => `<tr><td>${esc(k.name)}</td><td>${fmtInt(k.needed)}</td><td>${fmtInt(k.have)}</td><td style="color:var(--warn)">${fmtInt(k.remaining)}</td></tr>`).join('')}
       </tbody></table>`;
     }
   }
@@ -3263,21 +3327,43 @@
     const chips = (ids, cls) => ids.length
       ? `<div class="chips">${ids.map((i) => `<span class="chip ${cls}">${esc(nameOf(i))}</span>`).join('')}</div>`
       : '<p class="muted small">无</p>';
+    const numAgents = Math.max(1, (result.stats && result.stats.num_agents) || result.agent_keys.length || 1);
+    const perAgent = [];
+    for (let a = 0; a < numAgents; a++) {
+      const m = new Map();
+      (result.agent_keys[a] || []).forEach((it) => m.set(it.portal, it.needed));
+      perAgent.push(m);
+    }
+    const agentHeads = Array.from({ length: numAgents }, (_, a) => `<th>探员 ${a + 1}</th>`).join('');
+    const rows = result.key_prep.map((k) => {
+      const cells = perAgent.map((m) => {
+        const n = m.get(k.portal) || 0;
+        return `<td class="${n ? 'k-keys' : 'muted'}">${n ? fmtInt(n) : '—'}</td>`;
+      }).join('');
+      return `<tr><td>${esc(k.name)}</td><td>${fmtInt(k.needed)}</td><td>${fmtInt(k.have)}</td>`
+        + `<td class="${k.remaining ? 'warn' : 'muted'}">${fmtInt(k.remaining)}</td>${cells}</tr>`;
+    }).join('');
+    const totals = perAgent.map((m) => {
+      let sum = 0;
+      m.forEach((v) => { sum += v; });
+      return `<td>${fmtInt(sum)}</td>`;
+    }).join('');
     let html = `
       <h3 class="block" style="margin-top:0">起点 portal（先出 link）</h3>
       ${chips(result.ownership.outgoing, 'out')}
       <h3 class="block">被连接 portal（先被 link 连接）</h3>
       ${chips(result.ownership.incoming, 'in')}
-      <h3 class="block">key 准备（按 portal）</h3>
-      <table class="grid"><thead><tr><th>portal</th><th>需要</th><th>现有</th><th>待准备</th></tr></thead><tbody>
-      ${result.key_prep.map((k) => `<tr>
-        <td>${esc(k.name)}</td><td>${fmtInt(k.needed)}</td><td>${fmtInt(k.have)}</td>
-        <td style="color:${k.remaining ? '#ffb84d' : '#8b93b0'}">${fmtInt(k.remaining)}</td></tr>`).join('')}
-      </tbody></table>
+      <h3 class="block">key 准备（按 portal，多人协作按探员分列）</h3>
+      <div class="table-wrap"><table class="grid">
+        <thead><tr><th>portal</th><th>需要</th><th>现有</th><th>待准备</th>${agentHeads}</tr></thead>
+        <tbody>${rows}
+          <tr class="total-row"><td>合计</td><td></td><td></td><td></td>${totals}</tr>
+        </tbody>
+      </table></div>
       <h3 class="block">各探员负责携带的 key</h3>`;
     if (!result.agent_keys.length) html += '<p class="muted small">无</p>';
     result.agent_keys.forEach((items, idx) => {
-      html += `<p class="small" style="margin:8px 0 4px;color:#c9d0e8">探员 ${idx + 1}</p>`;
+      html += `<p class="small" style="margin:8px 0 4px">探员 ${idx + 1}</p>`;
       if (!items.length) {
         html += '<p class="muted small">无</p>';
       } else {

@@ -783,3 +783,41 @@ class JobTimeoutTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class LinearAssignmentTest(unittest.TestCase):
+    """多人协作：一起走完整条路线，link 轮流分配（不是切成三段）。"""
+
+    @staticmethod
+    def _plan(n):
+        import numpy as np
+        import networkx as nx
+
+        class Fake:
+            pass
+
+        plan = Fake()
+        plan.portals_dists = np.zeros((n, n))
+        graph = nx.DiGraph()
+        for i in range(n - 1):
+            graph.add_edge(i, i + 1, order=i)
+        plan.graph = graph
+        return plan
+
+    def test_round_robin_agents(self):
+        from server.planbuild import _linear_assignments
+        ass = _linear_assignments(self._plan(7), 3)
+        self.assertEqual([a.get("agent") for a in ass], [0, 1, 2, 0, 1, 2])
+        self.assertEqual([a.get("location") for a in ass], [0, 1, 2, 3, 4, 5])
+
+    def test_team_walks_together(self):
+        import numpy as np
+        from server.planbuild import _linear_assignments
+        plan = self._plan(4)
+        plan.portals_dists = np.full((4, 4), 10.0)
+        ass = _linear_assignments(plan, 2)
+        self.assertEqual([a.get("agent") for a in ass], [0, 1, 0])
+        # 第一条 0->1 无步行；之后队伍从上一条终点出发，每段步行 10 m、link 30 s
+        self.assertAlmostEqual(ass[0]["arrive"], 0.0, places=2)
+        self.assertAlmostEqual(ass[1]["arrive"], 40.0, places=2)
+        self.assertAlmostEqual(ass[2]["arrive"], 80.0, places=2)
