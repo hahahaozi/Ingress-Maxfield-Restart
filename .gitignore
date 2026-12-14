@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# runtime data: jobs, uploads, generated plans, logs, LLM settings
+data/
+*.log
+
+# local config / secrets
+.env
+.env.*
+llm_settings.json
+*credential*
+*.key
+*.pem
+*secret*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# temp scripts and screenshots created during development (root only)
+/_*.py
+/_*.png
+
+# large demo binary (regenerable; kept out of git)
+examples/plan_movie.gif
