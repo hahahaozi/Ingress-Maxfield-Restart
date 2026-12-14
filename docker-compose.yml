@@ -1,0 +1,18 @@
+services:
+  maxfield:
+    build: .
+    image: ingress-maxfield:latest
+    container_name: ingress-maxfield
+    ports:
+      - "8000:8000"
+    environment:
+      # 同时进行的计算任务数（CPU 密集，建议 <= 核数-1）
+      MAXFIELD_MAX_JOBS: "1"
+      # 单个任务超时（秒）
+      MAXFIELD_JOB_TIMEOUT: "0"   # 0 = 不限制；需要上限时改为秒数
+    volumes:
+      - maxfield-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  maxfield-data:

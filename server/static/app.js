@@ -1,0 +1,3556 @@
+'use strict';
+/* Ingress Maxfield frontend — vanilla JS, no build step, no CDN. */
+(() => {
+
+  // ------------------------------------------------------------------ utils
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+
+  const fmtInt = (n) => Number(n || 0).toLocaleString('zh-CN');
+  const fmtMeters = (m) => {
+    m = Number(m) || 0;
+    return m >= 1000 ? (m / 1000).toFixed(2) + ' km' : Math.round(m) + ' m';
+  };
+  const fmtClock = (s) => {
+    s = Math.max(0, Number(s) || 0);
+    const mm = Math.floor(s / 60);
+    const ss = Math.floor(s % 60);
+    return mm + ':' + String(ss).padStart(2, '0');
+  };
+  const fmtSize = (bytes) => {
+    bytes = Number(bytes) || 0;
+    if (bytes >= 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+    if (bytes >= 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return bytes + ' B';
+  };
+  const fmtTime = (iso) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    const p = (n) => String(n).padStart(2, '0');
+    return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  };
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  // ---- 主题：light / dark / auto（8–18 白色，18–8 黑色） ----
+  const THEME_KEY = 'maxfield.theme';
+  const autoTheme = () => {
+    const h = new Date().getHours();
+    return (h >= 8 && h < 18) ? 'light' : 'dark';
+  };
+  const resolveTheme = (pref) => (pref === 'light' || pref === 'dark') ? pref : autoTheme();
+  function themePref() {
+    try { return localStorage.getItem(THEME_KEY) || 'auto'; } catch (e) { return 'auto'; }
+  }
+  function applyTheme(pref) {
+    const resolved = resolveTheme(pref);
+    document.documentElement.dataset.theme = resolved;
+    try { localStorage.setItem(THEME_KEY, pref || 'auto'); } catch (e) {}
+  }
+  // 点是否在三角形内（含边界）。用于「field 层数」悬停提示。
+  const pointInTriangle = (px, py, ax, ay, bx, by, cx, cy) => {
+    const s = (x1, y1, x2, y2, x3, y3) =>
+      (x1 - x3) * (y2 - y3) - (y1 - y3) * (x2 - x3);
+    const d1 = s(px, py, ax, ay, bx, by);
+    const d2 = s(px, py, bx, by, cx, cy);
+    const d3 = s(px, py, cx, cy, ax, ay);
+    const hasNeg = d1 < 0 || d2 < 0 || d3 < 0;
+    const hasPos = d1 > 0 || d2 > 0 || d3 > 0;
+    return !(hasNeg && hasPos);
+  };
+  // 点是否在多边形内（射线法）。用于地图选区（目标 7）。
+  const pointInPolygon = (px, py, pts) => {
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i, i += 1) {
+      const [xi, yi] = pts[i];
+      const [xj, yj] = pts[j];
+      const cross = ((yi > py) !== (yj > py))
+        && (px < ((xj - xi) * (py - yi)) / (yj - yi) + xi);
+      if (cross) inside = !inside;
+    }
+    return inside;
+  };
+  // 整体平移选区（目标 7：拖选区内部任意位置）。
+  const translateShape = (shape, dx, dy) => {
+    const s = JSON.parse(JSON.stringify(shape));
+    if (s.type === 'rect') {
+      s.a = [s.a[0] + dx, s.a[1] + dy];
+      s.b = [s.b[0] + dx, s.b[1] + dy];
+    } else if (s.type === 'poly') {
+      s.pts = s.pts.map((p) => [p[0] + dx, p[1] + dy]);
+    } else if (s.type === 'circle') {
+      s.c = [s.c[0] + dx, s.c[1] + dy];
+    }
+    return s;
+  };
+
+  const MODE_LABELS = {
+    maximize: '当前定位最大化',
+    single: '单顶点多重',
+    dual: '双顶点多重',
+    triple: '三顶点多重',
+    perfect: '完美多重',
+  };
+  const modeLabel = (mode) => MODE_LABELS[mode] || mode || '—';
+
+  const state = {
+    config: null,
+    jobId: null,
+    job: null,
+    result: null,
+    files: [],
+    portals: [],
+    portalWarnings: [],
+    pollTimer: null,
+    activeAgent: 0,
+    routeOn: false,
+    itineraryOn: false,
+    itin: {
+      agents: [], steps: [], total_distance_m: 0, total_duration_s: 0,
+      speed_mps: 4.2, editing: false, avoidMode: false, editAgent: 0,
+      waypoints: {}, avoid: [], dirty: false, saved: false, jobId: null,
+    },
+  };
+
+  // ------------------------------------------------------------------ API
+  async function api(path, opts) {
+    const res = await fetch(path, Object.assign({
+      headers: { 'Content-Type': 'application/json' },
+    }, opts || {}));
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (e) { data = { detail: text }; }
+    if (!res.ok) {
+      const msg = (data && (data.detail || data.error)) || ('HTTP ' + res.status);
+      throw new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    }
+    return data;
+  }
+
+  // ------------------------------------------------------------------ portal parsing
+  // Preview parser: accepts the same lines the backend understands, i.e.
+  // "pll=lat,lon; keys=2; sbul" or "Name; lat,lon; 3; SBUL".  The map only
+  // needs coordinates; keys/SBUL are parsed for good measure.
+  function parsePortals(text) {
+    const portals = [];
+    const warnings = [];
+    const seen = new Set();
+    String(text || '').split(/\r?\n/).forEach((raw, idx) => {
+      const line = raw.replace(/#.*/, '').replace(/%.*/, '').trim();
+      if (!line) return;
+      let lat = null;
+      let lon = null;
+      let keys = 0;
+      let sbul = false;
+      let name = null;
+      line.split(';').forEach((colRaw) => {
+        const col = colRaw.trim();
+        if (!col) return;
+        let m = col.match(/pll=\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/i);
+        if (m) { lat = Number(m[1]); lon = Number(m[2]); return; }
+        m = col.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+        if (m) { lat = Number(m[1]); lon = Number(m[2]); return; }
+        m = col.match(/^keys\s*=\s*(\d+)$/i);
+        if (m) { keys = Number(m[1]); return; }
+        m = col.match(/^keys(\d+)$/i);
+        if (m) { keys = Number(m[1]); return; }
+        if (/^sbul$/i.test(col)) { sbul = true; return; }
+        if (name === null) name = col;
+      });
+      if (lat == null || lon == null) {
+        warnings.push(`第 ${idx + 1} 行无法解析：${line}`);
+        return;
+      }
+      if (!isFinite(lat) || !isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+        warnings.push(`第 ${idx + 1} 行坐标超出范围：${line}`);
+        return;
+      }
+      const gkey = `${lat.toFixed(7)},${lon.toFixed(7)}`;
+      if (seen.has(gkey)) { warnings.push(`重复 portal：${line}`); return; }
+      seen.add(gkey);
+      portals.push({
+        i: portals.length, lat, lon, keys, sbul,
+        name: name || `portal[${portals.length}]`,
+      });
+    });
+    return { portals, warnings };
+  }
+
+  // ================================================================== MAP
+  // 底图来源。OSM 官方瓦片没有「开发者权限」可申请：403 通常来自使用政策
+  // （频率 / 缺少 referer / 地区网络限制）。这里给出多个免费、免 key 的来源，
+  // 连续失败会自动切换；只做交互式显示，不做批量抓取，并保留署名。
+  const TILE_PROVIDERS = [
+    {
+      id: 'osm',
+      name: 'OSM 官方',
+      url: (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
+      attribution: '© OpenStreetMap contributors',
+    },
+    {
+      id: 'osm_de',
+      name: 'OSM 德国',
+      url: (z, x, y) => `https://tile.openstreetmap.de/${z}/${x}/${y}.png`,
+      attribution: '© OpenStreetMap contributors',
+    },
+    {
+      id: 'topo',
+      name: 'OpenTopoMap',
+      url: (z, x, y) => `https://a.tile.opentopomap.org/${z}/${x}/${y}.png`,
+      attribution: '© OpenStreetMap contributors, SRTM · © OpenTopoMap (CC-BY-SA)',
+    },
+    {
+      id: 'esri',
+      name: 'Esri 街道',
+      url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${y}/${x}`,
+      attribution: '© Esri, HERE, Garmin, © OpenStreetMap contributors',
+    },
+  ];
+
+  // ---------------------------------------------------------------------------
+  // 离散高对比配色：不再用渐变，建造顺序按序号分档，同一档同色（便于打印/色弱）
+  // ---------------------------------------------------------------------------
+  const PALETTE = ['#ff5252', '#ffb300', '#ffe14d', '#69f0ae', '#18ffff',
+    '#40c4ff', '#536dfe', '#d500f9', '#ff6ec7', '#b2ff59'];
+  const paletteColor = (t) => PALETTE[clamp(Math.floor((t || 0) * PALETTE.length),
+    0, PALETTE.length - 1)];
+  // 层数着色（目标 7）：按 field 嵌套深度 1 层/2 层/3 层… 着色
+  const LAYER_COLORS = ['#5b8cff', '#b26bff', '#ffa23e', '#39d98a', '#ff6b8a'];
+  const hexAlpha = (hex, a) => {
+    const r = parseInt(hex.slice(1, 3), 16);
+    const g = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    return `rgba(${r},${g},${b},${a})`;
+  };
+
+  // ---------------------------------------------------------------------------
+  // 纯前端 GIF 编码（GIF89a + LZW）：把步骤帧直接编码成 GIF，不依赖后端/外部库
+  // 调色板：6×6×6 = 216 色 web-safe，索引 = r6*36 + g6*6 + b6
+  // ---------------------------------------------------------------------------
+  function lzwEncode(pixels, minCodeSize) {
+    const clear = 1 << minCodeSize;
+    const end = clear + 1;
+    let next = end + 1;
+    let size = minCodeSize + 1;
+    let dict = new Map();
+    const out = [];
+    let bitBuf = 0;
+    let bitCnt = 0;
+    const push = (code) => {
+      bitBuf |= code << bitCnt;
+      bitCnt += size;
+      while (bitCnt >= 8) {
+        out.push(bitBuf & 0xff);
+        bitBuf >>>= 8;
+        bitCnt -= 8;
+      }
+    };
+    push(clear);
+    let prefix = pixels[0];
+    for (let i = 1; i < pixels.length; i += 1) {
+      const k = pixels[i];
+      const key = (prefix << 8) | k;
+      const code = dict.get(key);
+      if (code !== undefined) {
+        prefix = code;
+        continue;
+      }
+      push(prefix);
+      dict.set(key, next);
+      next += 1;
+      if (next === 4096) {
+        push(clear);
+        dict = new Map();
+        next = end + 1;
+        size = minCodeSize + 1;
+      } else if (next > (1 << size) && size < 12) {
+        size += 1;
+      }
+      prefix = k;
+    }
+    push(prefix);
+    push(end);
+    if (bitCnt > 0) out.push(bitBuf & 0xff);
+    return out;
+  }
+
+  const gifU16 = (arr, v) => { arr.push(v & 255, (v >> 8) & 255); };
+
+  function buildGif(width, height, frames, delayCs) {
+    const b = [];
+    'GIF89a'.split('').forEach((c) => b.push(c.charCodeAt(0)));
+    gifU16(b, width);
+    gifU16(b, height);
+    b.push(0xF7, 0, 0); // 全局色表 256 色
+    for (let i = 0; i < 256; i += 1) {
+      const r6 = Math.floor(i / 36);
+      const g6 = Math.floor((i % 36) / 6);
+      const b6 = i % 6;
+      b.push(r6 * 51, g6 * 51, b6 * 51);
+    }
+    b.push(0x21, 0xFF, 0x0B);
+    'NETSCAPE2.0'.split('').forEach((c) => b.push(c.charCodeAt(0)));
+    b.push(0x03, 0x01, 0x00, 0x00, 0x00); // 无限循环
+    frames.forEach((indices) => {
+      b.push(0x21, 0xF9, 0x04, 0x08 | 0x04, delayCs & 255, (delayCs >> 8) & 255, 0, 0);
+      b.push(0x2C);
+      gifU16(b, 0); gifU16(b, 0); gifU16(b, width); gifU16(b, height);
+      b.push(0x00);
+      b.push(8);
+      const data = lzwEncode(indices, 8);
+      for (let p = 0; p < data.length; p += 255) {
+        const chunk = data.slice(p, p + 255);
+        b.push(chunk.length);
+        chunk.forEach((v) => b.push(v));
+      }
+      b.push(0);
+    });
+    b.push(0x3B);
+    return new Uint8Array(b);
+  }
+
+  class MaxfieldMap {
+    constructor(canvas, tooltip, scaleText, scaleLine) {
+      this.canvas = canvas;
+      this.ctx = canvas.getContext('2d');
+      this.tooltip = tooltip;
+      this.scaleText = scaleText;
+      this.scaleLine = scaleLine;
+      this.dpr = window.devicePixelRatio || 1;
+      this.portals = [];
+      this.result = null;
+      this.center = { lon: 0, lat: 0 };
+      this.planeZoom = 18;
+      this.view = { cx: 0, cy: 0, k: 0.5 };
+      this.layers = { tiles: true, fields: true, links: true, portals: true, layers: false };
+      this.layerProbe = null;
+      this.routePaths = [];
+      this.itinPaths = [];
+      this.itinWaypoints = [];   // 当前选中探员的途经点（平面坐标）
+      this.itinAvoid = [];       // 禁行点（平面坐标）
+      this.itinDrag = null;      // 拖动途经点 {agent, index}
+      this.onItinChanged = null; // 途经点变化回调
+      this.selMode = false;
+      this.selShape = null;      // 已完成的选区：rect / poly / circle（平面米坐标）
+      this.selShapeType = 'rect'; // 当前绘制方式
+      this.selDraft = null;      // 正在绘制的选区
+      this.selDrag = null;       // 正在拖动的顶点 / 整体平移
+      this.selHistory = [];      // 选区撤销栈（快照）
+      this.selected = new Set();
+      this.onSelection = null;
+      this.onVertexPick = null;
+      this.tileCache = new Map();
+      this.tileProvider = 0;
+      this.tileFailures = 0;
+      this.tilesOff = false;
+      try {
+        const saved = Number(window.localStorage.getItem('maxfield.basemap'));
+        if (Number.isInteger(saved) && saved >= 0 && saved < TILE_PROVIDERS.length) this.tileProvider = saved;
+      } catch (err) { /* ignore */ }
+      this.dirty = true;
+      this.w = 1;
+      this.h = 1;
+      this.hover = null;
+      this.drag = null;
+      this.moved = false;
+      this.step = { on: false, i: 0, timer: null };
+
+      this.resize();
+      if (window.ResizeObserver) {
+        this.resizeObserver = new ResizeObserver(() => this.resize());
+        this.resizeObserver.observe(canvas.parentElement);
+      } else {
+        window.addEventListener('resize', () => this.resize());
+      }
+      this.bind();
+      requestAnimationFrame(this.loop.bind(this));
+    }
+
+    resize() {
+      const rect = this.canvas.getBoundingClientRect();
+      const w = Math.max(1, Math.round(rect.width));
+      const h = Math.max(1, Math.round(rect.height));
+      if (w === this.w && h === this.h && this.canvas.width) return;
+      this.w = w;
+      this.h = h;
+      this.canvas.width = Math.round(w * this.dpr);
+      this.canvas.height = Math.round(h * this.dpr);
+      this.dirty = true;
+    }
+
+    bind() {
+      const c = this.canvas;
+      c.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0) return;
+        if (this.layers.layers && this.result) {
+          const w = this.unproject(ev.offsetX, ev.offsetY);
+          this.layerProbe = { x: w.x, y: w.y, depth: this.countFieldDepthAt(w.x, w.y) };
+          this.dirty = true;
+          ev.preventDefault();
+          return;
+        }
+        if (!this.selMode && state.itin
+            && (state.itin.editing || state.itin.avoidMode)) {
+          if (state.itin.editing) {
+            const hit = this.itinHandleAt(ev.offsetX, ev.offsetY);
+            if (hit >= 0) {
+              ev.preventDefault();
+              c.setPointerCapture(ev.pointerId);
+              const w = this.unproject(ev.offsetX, ev.offsetY);
+              this.itinDrag = {
+                index: hit,
+                start: [w.x, w.y],
+                orig: this.itinWaypoints[hit].slice(),
+              };
+              this.itinWaypoints = this.itinWaypoints.map((p) => p.slice());
+              return;
+            }
+            if (this.onItinAddWaypoint) {
+              ev.preventDefault();
+              const w = this.unproject(ev.offsetX, ev.offsetY);
+              this.onItinAddWaypoint([w.x, w.y]);
+              return;
+            }
+          } else if (this.onItinAvoidPoint) {
+            ev.preventDefault();
+            const w = this.unproject(ev.offsetX, ev.offsetY);
+            this.onItinAvoidPoint([w.x, w.y]);
+            return;
+          }
+        }
+        if (this.selMode) {
+          ev.preventDefault();
+          c.setPointerCapture(ev.pointerId);
+          this.selPointerDown(ev.offsetX, ev.offsetY, ev.altKey);
+          return;
+        }
+        if (ev.altKey && this.onVertexPick) {
+          const portal = this.portalAt(ev.offsetX, ev.offsetY);
+          if (portal) {
+            ev.preventDefault();
+            this.onVertexPick(portal.name);
+            return;
+          }
+        }
+        c.setPointerCapture(ev.pointerId);
+        this.drag = { x: ev.offsetX, y: ev.offsetY, cx: this.view.cx, cy: this.view.cy };
+        this.moved = false;
+        c.classList.add('dragging');
+      });
+      c.addEventListener('pointermove', (ev) => {
+        if (this.itinDrag) {
+          this.itinPointerMove(ev.offsetX, ev.offsetY);
+          return;
+        }
+        if (this.selMode && (this.selDrag || this.selDraft)) {
+          this.selPointerMove(ev.offsetX, ev.offsetY);
+          return;
+        }
+        if (this.drag) {
+          const dx = ev.offsetX - this.drag.x;
+          const dy = ev.offsetY - this.drag.y;
+          if (Math.abs(dx) + Math.abs(dy) > 3) this.moved = true;
+          this.view.cx = this.drag.cx - dx / this.view.k;
+          this.view.cy = this.drag.cy + dy / this.view.k;
+          this.dirty = true;
+          this.hideTooltip();
+        } else {
+          this.updateHover(ev.offsetX, ev.offsetY);
+        }
+      });
+      const end = (ev) => {
+        if (this.itinDrag) {
+          const index = this.itinPointerUp();
+          if (this.onItinWaypointMoved) this.onItinWaypointMoved(index);
+          try { c.releasePointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+          return;
+        }
+        if (this.selMode) {
+          this.selPointerUp(ev.offsetX, ev.offsetY);
+          try { c.releasePointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+          return;
+        }
+        if (!this.drag) return;
+        this.drag = null;
+        this.moved = false;
+        c.classList.remove('dragging');
+        try { c.releasePointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+      };
+      c.addEventListener('pointerup', end);
+      c.addEventListener('pointercancel', end);
+      c.addEventListener('pointerleave', () => {
+        this.hideTooltip();
+        if (!this.drag) this.hover = null;
+      });
+      c.addEventListener('wheel', (ev) => {
+        ev.preventDefault();
+        const factor = Math.exp(-ev.deltaY * 0.0016);
+        this.zoomAt(ev.offsetX, ev.offsetY, factor);
+      }, { passive: false });
+      c.addEventListener('dblclick', (ev) => {
+        if (this.selMode && this.selDraft && this.selDraft.type === 'poly') {
+          this.selClosePoly();
+          return;
+        }
+        if (this.selMode && this.selShape && this.selShape.type === 'poly') {
+          this.selInsertVertex(ev.offsetX, ev.offsetY);
+          return;
+        }
+        this.zoomAt(ev.offsetX, ev.offsetY, 1.6);
+      });
+      c.addEventListener('contextmenu', (ev) => {
+        if (!state.itin || !state.itin.editing) return;
+        const hit = this.itinHandleAt(ev.offsetX, ev.offsetY);
+        if (hit >= 0 && this.onItinRemoveWaypoint) {
+          ev.preventDefault();
+          this.onItinRemoveWaypoint(hit);
+        }
+      });
+    }
+
+    // ---------- 选区（目标 7：矩形 / 多边形 / 圆形，可拖顶点编辑） ----------
+    selPointerDown(sx, sy, altKey) {
+      const w = this.unproject(sx, sy);
+      const pocket = [w.x, w.y];
+      // 1) 拖已有选区的顶点
+      const hit = this.selHitHandle(sx, sy);
+      if (hit >= 0) {
+        // Alt+点击多边形顶点 = 删除顶点（至少保留 3 个）
+        if (altKey && this.selShape && this.selShape.type === 'poly'
+            && this.selShape.pts.length > 3) {
+          this.selPushHistory();
+          this.selShape.pts.splice(hit, 1);
+          this.selRebuild();
+          return;
+        }
+        this.selPushHistory();
+        this.selDrag = { kind: 'handle', index: hit };
+        this.dirty = true;
+        return;
+      }
+      // 2) 点在选区内部：整体平移
+      if (this.selShape && this.selContains(pocket[0], pocket[1])) {
+        this.selPushHistory();
+        this.selDrag = {
+          kind: 'move',
+          start: pocket,
+          orig: JSON.parse(JSON.stringify(this.selShape)),
+        };
+        return;
+      }
+      // 3) 多边形绘制中：继续加点 / 回到起点闭合
+      if (this.selDraft && this.selDraft.type === 'poly') {
+        const pts = this.selDraft.pts;
+        if (pts.length >= 3) {
+          const [fx, fy] = this.project(pts[0][0], pts[0][1]);
+          if (Math.hypot(fx - sx, fy - sy) <= 10) this.selClosePoly();
+          else pts.push(pocket);
+        } else {
+          pts.push(pocket);
+        }
+        this.dirty = true;
+        return;
+      }
+      // 3) 已有闭合选区且点在内部：不做替换（避免误清空），需要新选区请先「清空」
+      if (this.selShape && this.selContains(pocket[0], pocket[1])) return;
+      // 4) 开始画新选区（替换旧选区）
+      this.selShape = null;
+      if (this.selShapeType === 'poly') {
+        this.selected.clear();
+        if (this.onSelection) this.onSelection(0);
+        this.selDraft = { type: 'poly', pts: [pocket] };
+      } else if (this.selShapeType === 'circle') {
+        this.selDraft = { type: 'circle', c: pocket, r: 0 };
+      } else {
+        this.selDraft = { type: 'rect', a: pocket, b: pocket };
+      }
+      this.dirty = true;
+    }
+
+    selPointerMove(sx, sy) {
+      const w = this.unproject(sx, sy);
+      const pt = [w.x, w.y];
+      if (this.selDrag && this.selDrag.kind === 'handle') {
+        this.selEditHandle(this.selDrag.index, pt);
+        this.selRebuild();
+        return;
+      }
+      if (this.selDrag && this.selDrag.kind === 'move') {
+        const dx = pt[0] - this.selDrag.start[0];
+        const dy = pt[1] - this.selDrag.start[1];
+        this.selShape = translateShape(this.selDrag.orig, dx, dy);
+        this.selRebuild();
+        return;
+      }
+      const d = this.selDraft;
+      if (!d) return;
+      if (d.type === 'rect') d.b = pt;
+      else if (d.type === 'circle') d.r = Math.hypot(pt[0] - d.c[0], pt[1] - d.c[1]);
+      this.dirty = true;
+    }
+
+    selPointerUp() {
+      if (this.selDrag) {
+        this.selDrag = null;
+        if (this.selShape) this.selSave();
+        return;
+      }
+      const d = this.selDraft;
+      if (!d) return;
+      if (d.type === 'rect') {
+        const w = Math.abs(d.b[0] - d.a[0]);
+        const h = Math.abs(d.b[1] - d.a[1]);
+        if (w < 2 && h < 2) {
+          // 单击：单选/取消单个 portal
+          const [sx, sy] = this.project(d.a[0], d.a[1]);
+          const portal = this.portalAt(sx, sy);
+          if (portal) this.toggleSelected(portal);
+          this.selDraft = null;
+          this.dirty = true;
+          if (this.onSelection) this.onSelection(this.selected.size);
+          return;
+        }
+        this.selShape = { type: 'rect', a: d.a, b: d.b };
+        this.selDraft = null;
+      } else if (d.type === 'circle') {
+        if (d.r > 2) this.selShape = { type: 'circle', c: d.c, r: d.r };
+        this.selDraft = null;
+      }
+      this.selRebuild();
+      if (this.selShape) this.selSave();
+    }
+
+    selClosePoly() {
+      if (!this.selDraft || this.selDraft.type !== 'poly') return;
+      if (this.selDraft.pts.length >= 3) {
+        this.selShape = { type: 'poly', pts: this.selDraft.pts.slice() };
+        this.selDraft = null;
+        this.selRebuild();
+        this.selSave();
+      }
+    }
+
+    // 双击多边形边：在最近的边上插入顶点
+    selInsertVertex(sx, sy) {
+      const s = this.selShape;
+      if (!s || s.type !== 'poly') return;
+      const w = this.unproject(sx, sy);
+      const pt = [w.x, w.y];
+      let best = null;
+      let bestD = 12;
+      const n = s.pts.length;
+      for (let i = 0; i < n; i += 1) {
+        const a = s.pts[i];
+        const b = s.pts[(i + 1) % n];
+        const [ax, ay] = this.project(a[0], a[1]);
+        const [bx, by] = this.project(b[0], b[1]);
+        const vx = bx - ax;
+        const vy = by - ay;
+        const len2 = vx * vx + vy * vy;
+        if (!len2) continue;
+        const t = clamp(((sx - ax) * vx + (sy - ay) * vy) / len2, 0, 1);
+        const px = ax + t * vx;
+        const py = ay + t * vy;
+        const d = Math.hypot(px - sx, py - sy);
+        if (d < bestD) {
+          bestD = d;
+          best = { insertAt: i + 1, pt };
+        }
+      }
+      if (best) {
+        this.selPushHistory();
+        this.selShape.pts.splice(best.insertAt, 0, best.pt);
+        this.selRebuild();
+        this.selSave();
+      }
+    }
+
+    // 撤销栈：整体平移/拖顶点/增删顶点前压入快照
+    selPushHistory() {
+      if (!this.selShape) return;
+      this.selHistory.push(JSON.stringify(this.selShape));
+      if (this.selHistory.length > 30) this.selHistory.shift();
+    }
+
+    selUndo() {
+      if (!this.selHistory.length) {
+        showNotice('没有可撤销的选区操作。');
+        return;
+      }
+      const last = this.selHistory.pop();
+      this.selShape = JSON.parse(last);
+      this.selRebuild();
+      this.selSave();
+    }
+
+    // 选区持久化：localStorage + URL #sel=（base64 JSON，便于分享/刷新恢复）
+    selShapeLL() {
+      const s = this.selShape;
+      if (!s) return null;
+      const ll = (p) => {
+        const q = this.planeToLonLat(p[0], p[1]);
+        return [+q.lon.toFixed(7), +q.lat.toFixed(7)];
+      };
+      if (s.type === 'rect') return { type: 'rect', a: ll(s.a), b: ll(s.b) };
+      if (s.type === 'poly') return { type: 'poly', pts: s.pts.map(ll) };
+      return { type: 'circle', c: ll(s.c), r: +s.r.toFixed(1) };
+    }
+
+    selSetShapeLL(data) {
+      if (!data || !data.type) return false;
+      const pl = (p) => this.lonLatToPlane(Number(p[0]), Number(p[1]));
+      if (data.type === 'rect' && data.a && data.b) {
+        this.selShape = { type: 'rect', a: pl(data.a), b: pl(data.b) };
+      } else if (data.type === 'poly' && Array.isArray(data.pts) && data.pts.length >= 3) {
+        this.selShape = { type: 'poly', pts: data.pts.map(pl) };
+      } else if (data.type === 'circle' && data.c) {
+        this.selShape = { type: 'circle', c: pl(data.c), r: Number(data.r) || 0 };
+      } else {
+        return false;
+      }
+      this.selRebuild();
+      return true;
+    }
+
+    selSave() {
+      try {
+        const data = this.selShapeLL();
+        if (data) localStorage.setItem('maxfield.sel', JSON.stringify(data));
+        else localStorage.removeItem('maxfield.sel');
+      } catch (e) { /* ignore */ }
+    }
+
+    selLoad() {
+      if (this.selShape) return false;
+      // 1) URL #sel=（分享链接优先）
+      try {
+        const m = /#sel=([A-Za-z0-9+/=]+)/.exec(location.hash || '');
+        if (m) {
+          const data = JSON.parse(decodeURIComponent(escape(atob(m[1]))));
+          if (this.selSetShapeLL(data)) {
+            showNotice('已从链接恢复选区。');
+            return true;
+          }
+        }
+      } catch (e) { /* ignore */ }
+      // 2) localStorage 本机记忆
+      try {
+        const raw = localStorage.getItem('maxfield.sel');
+        if (raw && this.selSetShapeLL(JSON.parse(raw))) return true;
+      } catch (e) { /* ignore */ }
+      return false;
+    }
+
+    selShare() {
+      const data = this.selShapeLL();
+      if (!data) {
+        showNotice('先画一个选区，再复制选区链接。');
+        return;
+      }
+      const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(data))));
+      const url = `${location.origin}${location.pathname}#sel=${encoded}`;
+      try { location.hash = 'sel=' + encoded; } catch (e) { /* ignore */ }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(
+          () => showNotice('选区链接已复制；打开链接会恢复该选区。'),
+          () => showNotice('选区已写入地址栏 #，复制地址即可分享。'),
+        );
+      } else {
+        showNotice('选区已写入地址栏 #，复制地址即可分享。');
+      }
+    }
+
+    selHandles() {
+      const s = this.selShape;
+      if (!s) return [];
+      if (s.type === 'rect') {
+        return [s.a, [s.b[0], s.a[1]], s.b, [s.a[0], s.b[1]]];
+      }
+      if (s.type === 'poly') return s.pts;
+      if (s.type === 'circle') return [[s.c[0] + s.r, s.c[1]], s.c];
+      return [];
+    }
+
+    selHitHandle(sx, sy) {
+      const handles = this.selHandles();
+      for (let i = 0; i < handles.length; i += 1) {
+        const [hx, hy] = this.project(handles[i][0], handles[i][1]);
+        if (Math.hypot(hx - sx, hy - sy) <= 9) return i;
+      }
+      return -1;
+    }
+
+    selEditHandle(i, pt) {
+      const s = this.selShape;
+      if (!s) return;
+      if (s.type === 'rect') {
+        if (i === 0) s.a = pt;
+        else if (i === 1) { s.b[0] = pt[0]; s.a[1] = pt[1]; }
+        else if (i === 2) s.b = pt;
+        else { s.a[0] = pt[0]; s.b[1] = pt[1]; }
+      } else if (s.type === 'poly') {
+        s.pts[i] = pt;
+      } else if (s.type === 'circle') {
+        if (i === 0) s.r = Math.max(2, Math.hypot(pt[0] - s.c[0], pt[1] - s.c[1]));
+        else s.c = pt;
+      }
+    }
+
+    selContains(x, y) {
+      const s = this.selShape;
+      if (!s) return false;
+      if (s.type === 'rect') {
+        const x0 = Math.min(s.a[0], s.b[0]);
+        const x1 = Math.max(s.a[0], s.b[0]);
+        const y0 = Math.min(s.a[1], s.b[1]);
+        const y1 = Math.max(s.a[1], s.b[1]);
+        return x >= x0 && x <= x1 && y >= y0 && y <= y1;
+      }
+      if (s.type === 'poly') return pointInPolygon(x, y, s.pts);
+      if (s.type === 'circle') return Math.hypot(x - s.c[0], y - s.c[1]) <= s.r;
+      return false;
+    }
+
+    selRebuild() {
+      this.selected = new Set();
+      if (this.selShape) {
+        this.portals.forEach((p) => {
+          if (this.selContains(p.x, p.y)) this.selected.add(p.i);
+        });
+      }
+      this.dirty = true;
+      if (this.onSelection) this.onSelection(this.selected.size);
+    }
+
+    zoomAt(sx, sy, factor) {
+      const world = this.unproject(sx, sy);
+      this.view.k = clamp(this.view.k * factor, 1e-5, 40);
+      this.view.cx = world.x - (sx - this.w / 2) / this.view.k;
+      this.view.cy = world.y + (sy - this.h / 2) / this.view.k;
+      this.dirty = true;
+      this.updateScale();
+    }
+
+    project(x, y) {
+      return [
+        (x - this.view.cx) * this.view.k + this.w / 2,
+        -(y - this.view.cy) * this.view.k + this.h / 2,
+      ];
+    }
+
+    portalAt(sx, sy) {
+      if (!this.portals || !this.portals.length) return null;
+      let best = null;
+      let bestD = 14 * 14;
+      for (const p of this.portals) {
+        if (p.x === undefined || p.y === undefined) continue;
+        const [px, py] = this.project(p.x, p.y);
+        const d = (px - sx) ** 2 + (py - sy) ** 2;
+        if (d < bestD) { bestD = d; best = p; }
+      }
+      return best;
+    }
+
+    unproject(sx, sy) {
+      return {
+        x: this.view.cx + (sx - this.w / 2) / this.view.k,
+        y: this.view.cy - (sy - this.h / 2) / this.view.k,
+      };
+    }
+
+    setData(portals, result) {
+      this.result = result || null;
+      if (result && result.portals && result.portals.length) {
+        const map = (result.meta && result.meta.map) || {};
+        if (Array.isArray(map.center) && map.center.length === 2) {
+          this.center = { lon: map.center[0], lat: map.center[1] };
+        }
+        this.planeZoom = Number.isInteger(map.zoom) ? map.zoom : 18;
+        this.portals = result.portals.map((p) => ({
+          x: p.x, y: p.y, lat: p.lat, lon: p.lon, name: p.name,
+          keys: p.keys, sbul: p.sbul, in_degree: p.in_degree, i: p.i,
+        }));
+      } else if (portals && portals.length) {
+        let lon = 0;
+        let lat = 0;
+        portals.forEach((p) => { lon += p.lon; lat += p.lat; });
+        lon /= portals.length;
+        lat /= portals.length;
+        this.center = { lon, lat };
+        this.planeZoom = 18;
+        this.portals = portals.map((p) => {
+          const xy = this.lonLatToPlane(p.lon, p.lat);
+          return {
+            x: xy[0], y: xy[1], lat: p.lat, lon: p.lon, name: p.name,
+            keys: p.keys, sbul: p.sbul, in_degree: 0, i: p.i,
+          };
+        });
+      } else {
+        this.portals = [];
+        this.result = null;
+        this.planeZoom = 18;
+      }
+      this.step.on = false;
+      this.step.i = 0;
+      this.stopStepPlay();
+      this.updateStepUI();
+      this.fit();
+      this.updateScale();
+    }
+
+    fit() {
+      if (!this.portals.length) {
+        this.view.cx = 0;
+        this.view.cy = 0;
+        this.view.k = 0.5;
+        this.dirty = true;
+        return;
+      }
+      let minx = Infinity; let maxx = -Infinity;
+      let miny = Infinity; let maxy = -Infinity;
+      this.portals.forEach((p) => {
+        minx = Math.min(minx, p.x); maxx = Math.max(maxx, p.x);
+        miny = Math.min(miny, p.y); maxy = Math.max(maxy, p.y);
+      });
+      const pad = 0.15;
+      const dx = Math.max(maxx - minx, 1) * (1 + 2 * pad);
+      const dy = Math.max(maxy - miny, 1) * (1 + 2 * pad);
+      this.view.cx = (minx + maxx) / 2;
+      this.view.cy = (miny + maxy) / 2;
+      this.view.k = Math.min(this.w / dx, this.h / dy);
+      this.view.k = clamp(this.view.k, 1e-5, 40);
+      this.dirty = true;
+    }
+
+    // -------------------------------------------------------------- tiles
+    // 后端把 portal 投影成「Web-Mercator 像素」：x = 256/(2π)(lon_rad+π)，
+    // y = 256/(2π)(π - ln(tan(π/4 + lat/2)))，再乘 2^zoom，并把数据中心放在
+    // 像素 (320, 320)（见 server/maxfield/geometry.py 的 web_mercator_proj 与
+    // server/planbuild.py 输出的 meta.map = {center, zoom}）。所以瓦片角点也
+    // 必须换算到同一个 zoom 下的 Mercator 像素，不能按等距平面去画，否则底图
+    // 和 portal 会差一个 1/cos(lat) 的缩放与原点偏移。
+    mercX(lon, zoom) {
+      return (lon + 180) / 360 * 256 * Math.pow(2, zoom);
+    }
+
+    mercY(lat, zoom) {
+      const s = Math.sin(clamp(lat, -85.05112878, 85.05112878) * Math.PI / 180);
+      return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI))
+        * 256 * Math.pow(2, zoom);
+    }
+
+    // 经纬度 → 平面像素（与后端 plan.portals_mer 同一坐标系，中心在 320,320）
+    lonLatToPlane(lon, lat) {
+      const z = this.planeZoom;
+      const wpx = 256 * Math.pow(2, z);
+      const cx = (this.center.lon + 180) / 360 * wpx;
+      const cy = this.mercY(this.center.lat, z);
+      return [this.mercX(lon, z) - cx + 320, cy - this.mercY(lat, z) + 320];
+    }
+
+    // 平面像素 → 经纬度（用于按屏幕范围裁剪瓦片）
+    planeToLonLat(px, py) {
+      const z = this.planeZoom;
+      const wpx = 256 * Math.pow(2, z);
+      const cx = (this.center.lon + 180) / 360 * wpx;
+      const cy = this.mercY(this.center.lat, z);
+      const X = px - 320 + cx;
+      const Y = cy - (py - 320);
+      const lon = X / wpx * 360 - 180;
+      const lat = Math.atan(Math.sinh(Math.PI - 2 * Math.PI * Y / wpx)) * 180 / Math.PI;
+      return { lon, lat };
+    }
+
+    tileZoom() {
+      // 屏幕上一个瓦片约 256px：k * 256 * 2^(planeZoom - z) ≈ 256
+      const z = this.planeZoom + Math.log2(Math.max(this.view.k, 1e-6));
+      return clamp(Math.round(z), 2, 19);
+    }
+
+    tileUrl(z, x, y) {
+      return TILE_PROVIDERS[this.tileProvider].url(z, x, y);
+    }
+
+    setTileProvider(index, manual) {
+      if (index < 0 || index >= TILE_PROVIDERS.length) return;
+      const provider = TILE_PROVIDERS[index];
+      this.tileProvider = index;
+      this.tileCache.clear();
+      this.tileFailures = 0;
+      this.tilesOff = false;
+      this.layers.tiles = true;
+      const btn = $('#tiles-toggle');
+      if (btn) btn.classList.add('active');
+      const sel = $('#basemap');
+      if (sel) sel.value = String(index);
+      try { window.localStorage.setItem('maxfield.basemap', String(index)); } catch (err) { /* ignore */ }
+      this.updateAttribution();
+      if (manual) this.flashLegend(`底图已切换为 ${provider.name}`);
+      this.dirty = true;
+    }
+
+    updateAttribution() {
+      const el = $('#map-attribution');
+      if (!el) return;
+      const show = this.layers.tiles && !this.tilesOff;
+      el.textContent = show ? TILE_PROVIDERS[this.tileProvider].attribution : '';
+      el.hidden = !show;
+    }
+
+    tileImage(z, x, y) {
+      const key = this.tileProvider + '/' + z + '/' + x + '/' + y;
+      if (this.tileCache.has(key)) return this.tileCache.get(key);
+      const img = new Image();
+      img.onload = () => { this.tileFailures = 0; this.dirty = true; };
+      img.onerror = () => {
+        this.tileFailures += 1;
+        if (this.tileFailures < 3) return;
+        // 当前底图连续失败多次：尝试下一个来源（OSM 403 / 网络限制 / CDN 不可达都能兜住）。
+        if (this.tileProvider < TILE_PROVIDERS.length - 1) {
+          const failed = TILE_PROVIDERS[this.tileProvider];
+          this.setTileProvider(this.tileProvider + 1, false);
+          this.flashLegend(`底图 ${failed.name} 加载失败（403 常见于使用政策/网络限制），已自动切换为 ${TILE_PROVIDERS[this.tileProvider].name}`);
+        } else if (!this.tilesOff) {
+          this.tilesOff = true;
+          this.layers.tiles = false;
+          const btn = $('#tiles-toggle');
+          if (btn) btn.classList.remove('active');
+          this.updateAttribution();
+          this.flashLegend('全部底图源都不可用，已切换为离线网格');
+          this.dirty = true;
+        }
+      };
+      img.src = this.tileUrl(z, x, y);
+      this.tileCache.set(key, img);
+      if (this.tileCache.size > 400) {
+        const first = this.tileCache.keys().next().value;
+        this.tileCache.delete(first);
+      }
+      return img;
+    }
+
+    drawTiles() {
+      if (!this.layers.tiles || this.tilesOff) return;
+      // 没有数据时不画底图（否则中心是 (0,0)，会去请求几内亚湾的瓦片）。
+      if (!this.portals.length) return;
+      const z = this.tileZoom();
+      const size = Math.pow(2, z);
+      const latToTileY = (lat) => this.mercY(lat, z) / 256;
+      const lonToTileX = (lon) => (lon + 180) / 360 * size;
+      // 屏幕四角 → 平面像素 → 经纬度 → 瓦片编号
+      const tl = this.unproject(0, 0);
+      const br = this.unproject(this.w, this.h);
+      const ll0 = this.planeToLonLat(tl.x, tl.y);
+      const ll1 = this.planeToLonLat(br.x, br.y);
+      const x0 = Math.floor(lonToTileX(ll0.lon));
+      const x1 = Math.floor(lonToTileX(ll1.lon));
+      const y0 = Math.floor(latToTileY(ll0.lat));
+      const y1 = Math.floor(latToTileY(ll1.lat));
+      const invLat = (t) => {
+        const n = Math.PI - 2 * Math.PI * t;
+        return Math.atan(Math.sinh(n)) * 180 / Math.PI;
+      };
+      let drawn = 0;
+      for (let tx = x0; tx <= x1; tx += 1) {
+        if (tx < 0 || tx >= size) continue;
+        for (let ty = y0; ty <= y1; ty += 1) {
+          if (ty < 0 || ty >= size) continue;
+          const img = this.tileImage(z, tx, ty);
+          if (!img.complete || !img.naturalWidth) continue;
+          const west = tx / size * 360 - 180;
+          const east = (tx + 1) / size * 360 - 180;
+          const north = invLat(ty / size);
+          const south = invLat((ty + 1) / size);
+          const [px0, py0] = this.lonLatToPlane(west, north);
+          const [px1, py1] = this.lonLatToPlane(east, south);
+          const [sx, sy] = this.project(px0, py0);
+          const [ex, ey] = this.project(px1, py1);
+          if (ex <= 0 || ey <= 0 || sx >= this.w || sy >= this.h) continue;
+          this.ctx.drawImage(img, sx, sy, ex - sx, ey - sy);
+          drawn += 1;
+        }
+      }
+      if (drawn) {
+        this.ctx.fillStyle = 'rgba(7, 9, 16, 0.55)';
+        this.ctx.fillRect(0, 0, this.w, this.h);
+      }
+    }
+
+    // -------------------------------------------------------------- drawing
+    loop() {
+      if (this.dirty) {
+        this.dirty = false;
+        this.draw();
+      }
+      requestAnimationFrame(this.loop.bind(this));
+    }
+
+    draw() {
+      const ctx = this.ctx;
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      ctx.clearRect(0, 0, this.w, this.h);
+      ctx.fillStyle = '#070910';
+      ctx.fillRect(0, 0, this.w, this.h);
+      this.drawTiles();
+      this.drawGrid();
+      if (this.result) {
+        if (this.step.on) {
+          this.drawSteps(this.result);
+        } else {
+          if (this.layers.fields) this.drawFields(this.result);
+          if (this.layers.links) this.drawLinks(this.result);
+          this.drawRoutes();
+          this.drawItineraries();
+        }
+      }
+      if (this.layers.portals) this.drawPortals();
+      this.drawLayerProbe();
+      this.drawSelection();
+      this.updateScale();
+      this.updateLegend();
+      this.updateAttribution();
+    }
+
+    niceStep(target) {
+      const pow = Math.pow(10, Math.floor(Math.log10(Math.max(target, 1e-6))));
+      const candidates = [1, 2, 5, 10].map((m) => m * pow);
+      let best = candidates[0];
+      candidates.forEach((c) => { if (Math.abs(c - target) < Math.abs(best - target)) best = c; });
+      return best;
+    }
+
+    drawGrid() {
+      const ctx = this.ctx;
+      const mpp = 1 / this.view.k;
+      const step = this.niceStep(mpp * 110);
+      const tl = this.unproject(0, 0);
+      const br = this.unproject(this.w, this.h);
+      const x0 = Math.ceil(tl.x / step) * step;
+      const x1 = br.x;
+      const y0 = Math.ceil(br.y / step) * step;
+      const y1 = tl.y;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(90, 104, 150, 0.16)';
+      ctx.fillStyle = 'rgba(140, 152, 190, 0.55)';
+      ctx.lineWidth = 1;
+      ctx.font = '10px ui-monospace, Consolas, monospace';
+      for (let x = x0; x <= x1; x += step) {
+        const [sx] = this.project(x, 0);
+        ctx.beginPath();
+        ctx.moveTo(Math.round(sx) + 0.5, 0);
+        ctx.lineTo(Math.round(sx) + 0.5, this.h);
+        ctx.stroke();
+        ctx.fillText(fmtMeters(x), Math.round(sx) + 3, this.h - 5);
+      }
+      for (let y = y0; y <= y1; y += step) {
+        const [, sy] = this.project(0, y);
+        ctx.beginPath();
+        ctx.moveTo(0, Math.round(sy) + 0.5);
+        ctx.lineTo(this.w, Math.round(sy) + 0.5);
+        ctx.stroke();
+        ctx.fillText(fmtMeters(y), 4, Math.round(sy) - 3);
+      }
+      ctx.restore();
+    }
+
+    fieldColor(t) {
+      return paletteColor(t);
+    }
+
+    linkColor(t) {
+      return paletteColor(t);
+    }
+
+    drawFields(result, maxOrder, highlightOrder) {
+      const ctx = this.ctx;
+      const n = Math.max(1, result.fields.length - 1);
+      const limit = maxOrder == null ? Infinity : maxOrder;
+      const layerMode = this.layers.layers && maxOrder == null;
+      const list = layerMode
+        ? result.fields.slice().sort((a, b) => (a.depth || 0) - (b.depth || 0)
+          || a.order - b.order)
+        : result.fields;
+      ctx.save();
+      list.forEach((fld) => {
+        if (fld.order > limit) return;
+        const pts = fld.vertices.map((vi) => this.portals[vi]).filter(Boolean);
+        if (pts.length < 3) return;
+        const depth = fld.depth || 0;
+        const color = layerMode
+          ? LAYER_COLORS[depth % LAYER_COLORS.length]
+          : this.fieldColor(fld.order / n);
+        const current = highlightOrder != null && fld.order === highlightOrder;
+        ctx.beginPath();
+        pts.forEach((p, i) => {
+          const [sx, sy] = this.project(p.x, p.y);
+          if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+        });
+        ctx.closePath();
+        ctx.fillStyle = hexAlpha(color, current ? 0.42 : (layerMode ? 0.32 : 0.26));
+        ctx.fill();
+        ctx.strokeStyle = hexAlpha(color, current ? 1 : 0.85);
+        ctx.lineWidth = current ? 2.6 : 1.1;
+        if (current) {
+          ctx.shadowColor = color;
+          ctx.shadowBlur = 10;
+        }
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+      });
+      ctx.restore();
+    }
+
+    drawLinks(result, maxOrder, highlightOrder) {
+      const ctx = this.ctx;
+      const n = Math.max(1, result.links.length - 1);
+      const limit = maxOrder == null ? Infinity : maxOrder;
+      ctx.save();
+      ctx.lineCap = 'round';
+      result.links.forEach((link) => {
+        if (link.order > limit) return;
+        const a = this.portals[link.o];
+        const b = this.portals[link.d];
+        if (!a || !b) return;
+        const [x1, y1] = this.project(a.x, a.y);
+        const [x2, y2] = this.project(b.x, b.y);
+        const current = highlightOrder != null && link.order === highlightOrder;
+        if (link.violation) {
+          ctx.strokeStyle = 'rgba(255, 70, 90, 0.95)';
+          ctx.lineWidth = 3.4;
+          ctx.setLineDash([7, 4]);
+          ctx.shadowColor = 'rgba(255, 70, 90, 0.9)';
+          ctx.shadowBlur = 10;
+        } else {
+          ctx.strokeStyle = this.linkColor(link.order / n);
+          ctx.lineWidth = current ? 4.2 : 1.9;
+          ctx.setLineDash([]);
+          ctx.shadowColor = current ? ctx.strokeStyle : 'rgba(0, 0, 0, 0)';
+          ctx.shadowBlur = current ? 12 : 0;
+        }
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        if (current) {
+          ctx.shadowBlur = 0;
+          [a, b].forEach((p) => {
+            if (!p) return;
+            const [px, py] = this.project(p.x, p.y);
+            ctx.beginPath();
+            ctx.arc(px, py, 9, 0, Math.PI * 2);
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          });
+        }
+      });
+      ctx.restore();
+    }
+
+    /** 叠加路网路线（OSRM 返回的折线）。paths: 平面坐标数组。 */
+    drawRoutes() {
+      if (!this.routePaths.length) return;
+      const ctx = this.ctx;
+      ctx.save();
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      this.routePaths.forEach((path) => {
+        if (!path || path.length < 2) return;
+        ctx.beginPath();
+        path.forEach(([x, y], idx) => {
+          const [sx, sy] = this.project(x, y);
+          if (idx === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        });
+        ctx.strokeStyle = 'rgba(8, 10, 16, 0.55)';
+        ctx.lineWidth = 5.2;
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(255, 176, 64, 0.92)';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+
+    setRoutes(paths) {
+      this.routePaths = Array.isArray(paths) ? paths : [];
+      this.dirty = true;
+    }
+
+    /** 行程路线：每个探员一条连续折线（不同颜色）+ 起点/终点/途经点/禁行点。 */
+    drawItineraries() {
+      if (!this.itinPaths.length) return;
+      const ctx = this.ctx;
+      ctx.save();
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      this.itinPaths.forEach((item) => {
+        const path = item && item.geometry;
+        if (!path || path.length < 2) return;
+        ctx.beginPath();
+        path.forEach(([x, y], idx) => {
+          const [sx, sy] = this.project(x, y);
+          if (idx === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        });
+        ctx.strokeStyle = 'rgba(8, 10, 16, 0.55)';
+        ctx.lineWidth = 6;
+        ctx.stroke();
+        ctx.strokeStyle = item.color || 'rgba(255, 112, 200, 0.95)';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        // 起点 / 终点圆点
+        const ends = [[path[0], 'start'], [path[path.length - 1], 'end']];
+        ends.forEach(([pt]) => {
+          const [sx, sy] = this.project(pt[0], pt[1]);
+          ctx.beginPath();
+          ctx.arc(sx, sy, 6, 0, Math.PI * 2);
+          ctx.fillStyle = item.color || '#ff7048';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(8, 10, 16, 0.85)';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        });
+      });
+      // 途经点（仅当前编辑的探员）
+      if (this.itinWaypoints.length) {
+        this.itinWaypoints.forEach(([x, y], idx) => {
+          const [sx, sy] = this.project(x, y);
+          ctx.beginPath();
+          ctx.arc(sx, sy, 6, 0, Math.PI * 2);
+          ctx.fillStyle = '#ffffff';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(255, 77, 109, 0.95)';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.fillStyle = '#ff4d6d';
+          ctx.font = '700 11px ui-monospace, Consolas, monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(String(idx + 1), sx, sy - 12);
+        });
+      }
+      // 禁行点（红色 ×）
+      if (this.itinAvoid.length) {
+        this.itinAvoid.forEach(([x, y]) => {
+          const [sx, sy] = this.project(x, y);
+          ctx.strokeStyle = 'rgba(255, 77, 109, 0.95)';
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.moveTo(sx - 6, sy - 6);
+          ctx.lineTo(sx + 6, sy + 6);
+          ctx.moveTo(sx + 6, sy - 6);
+          ctx.lineTo(sx - 6, sy + 6);
+          ctx.stroke();
+        });
+      }
+      ctx.restore();
+    }
+
+    setItineraries(items) {
+      this.itinPaths = Array.isArray(items) ? items : [];
+      this.itinWaypoints = [];
+      this.itinPaths.forEach((item) => {
+        if (item && item.selected) {
+          this.itinWaypoints = item.waypoints || [];
+        }
+      });
+      this.dirty = true;
+    }
+
+    setItinAvoid(points) {
+      this.itinAvoid = Array.isArray(points) ? points : [];
+      this.dirty = true;
+    }
+
+    /** 当前编辑探员命中哪个途经点（屏幕坐标，≤10px）。 */
+    itinHandleAt(sx, sy) {
+      for (let i = 0; i < this.itinWaypoints.length; i += 1) {
+        const [x, y] = this.itinWaypoints[i];
+        const [px, py] = this.project(x, y);
+        if (Math.hypot(px - sx, py - sy) <= 10) return i;
+      }
+      return -1;
+    }
+
+    itinPointerDown(sx, sy) {
+      const hit = this.itinHandleAt(sx, sy);
+      const w = this.unproject(sx, sy);
+      if (hit >= 0) {
+        this.itinDrag = { index: hit, start: [w.x, w.y],
+          orig: this.itinWaypoints[hit].slice() };
+        this.itinWaypoints = this.itinWaypoints.map((p) => p.slice());
+        return 'drag';
+      }
+      return 'add';
+    }
+
+    itinPointerMove(sx, sy) {
+      if (!this.itinDrag) return;
+      const w = this.unproject(sx, sy);
+      const p = this.itinWaypoints[this.itinDrag.index];
+      if (!p) return;
+      p[0] = this.itinDrag.orig[0] + (w.x - this.itinDrag.start[0]);
+      p[1] = this.itinDrag.orig[1] + (w.y - this.itinDrag.start[1]);
+      this.dirty = true;
+    }
+
+    itinPointerUp() {
+      if (!this.itinDrag) return null;
+      const index = this.itinDrag.index;
+      this.itinDrag = null;
+      return index;
+    }
+
+    /**
+     * 步骤模式：只显示已完成的 link / field；当前步高亮当前 link 与两端 portal，
+     * 并标出执行该步的探员位置。
+     */
+    drawSteps(result) {
+      const k = this.step.i;
+      const assignments = result.assignments || [];
+      if (this.layers.fields) this.drawFields(result, k, k);
+      if (this.layers.links) this.drawLinks(result, k, k);
+      const ass = assignments[k];
+      if (!ass) return;
+      const ctx = this.ctx;
+      const origin = this.portals[ass.o];
+      if (!origin) return;
+      const [sx, sy] = this.project(origin.x, origin.y);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(sx, sy, 12, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+      ctx.font = 'bold 11px ui-monospace, Consolas, monospace';
+      ctx.fillText('A' + (ass.agent + 1), sx + 14, sy - 10);
+      ctx.restore();
+    }
+
+    stopStepPlay() {
+      if (this.step.timer) {
+        clearInterval(this.step.timer);
+        this.step.timer = null;
+      }
+      const btn = document.querySelector('[data-step="play"]');
+      if (btn) btn.textContent = '▶';
+    }
+
+    stepTotal() {
+      return (this.result && this.result.assignments) ? this.result.assignments.length : 0;
+    }
+
+    stepToggle() {
+      if (!this.result || !this.stepTotal()) return;
+      this.step.on = !this.step.on;
+      this.step.i = Math.max(0, Math.min(this.step.i, this.stepTotal() - 1));
+      if (!this.step.on) this.stopStepPlay();
+      this.updateStepUI();
+      this.dirty = true;
+    }
+
+    stepSet(i) {
+      if (!this.result) return;
+      const total = this.stepTotal();
+      this.step.on = true;
+      this.step.i = clamp(i, 0, Math.max(0, total - 1));
+      this.updateStepUI();
+      this.dirty = true;
+    }
+
+    stepNext() {
+      this.stepSet(this.step.i + 1);
+    }
+
+    stepPrev() {
+      this.stepSet(this.step.i - 1);
+    }
+
+    stepPlayToggle() {
+      if (!this.result) return;
+      this.step.on = true;
+      if (this.step.timer) {
+        this.stopStepPlay();
+        this.updateStepUI();
+        return;
+      }
+      const speed = parseInt((document.getElementById('step-speed') || {}).value || '400', 10);
+      const btn = document.querySelector('[data-step="play"]');
+      if (btn) btn.textContent = '⏸';
+      this.step.timer = setInterval(() => {
+        if (this.step.i >= this.stepTotal() - 1) {
+          this.stopStepPlay();
+          this.updateStepUI();
+          return;
+        }
+        this.stepNext();
+      }, speed);
+      this.updateStepUI();
+    }
+
+    stepExit() {
+      this.stopStepPlay();
+      this.step.on = false;
+      this.step.i = 0;
+      this.updateStepUI();
+      this.dirty = true;
+    }
+
+    updateStepUI() {
+      const bar = document.getElementById('step-bar');
+      const toggle = document.getElementById('step-toggle');
+      const info = document.getElementById('step-info');
+      const label = document.getElementById('step-label');
+      const gifBtn = document.getElementById('gif-btn');
+      const total = this.stepTotal();
+      const active = this.step.on && total > 0;
+      if (toggle) toggle.classList.toggle('active', active);
+      if (bar) bar.hidden = !active;
+      if (info) info.hidden = !active;
+      if (label) label.textContent = active ? `${this.step.i + 1} / ${total}` : `0 / ${total}`;
+      if (gifBtn) gifBtn.disabled = !(total > 0);
+      if (info && active) {
+        const ass = (this.result.assignments || [])[this.step.i];
+        if (ass) {
+          const a = ass.o; const b = ass.d;
+          const link = (this.result.links || []).find((l) => l.order === this.step.i);
+          const len = link ? fmtMeters(link.length_m) : '';
+          info.textContent = `步骤 ${this.step.i + 1}/${total} · A${ass.agent + 1}：${a} → ${b}${len ? ' · ' + len : ''}`;
+        }
+      }
+    }
+
+    /**
+     * 浏览器内导出 GIF：按施工次序取帧，最近邻缩放到指定宽度，调色板量化后编码。
+     * opts = { frames: 10..400, width: 200..1200 px, delay: 100..2000 ms/帧 }
+     */
+    async exportGif(progress, opts = {}) {
+      const result = this.result;
+      if (!result || !this.stepTotal()) throw new Error('没有可导出的步骤数据');
+      const total = this.stepTotal();
+      const framesWanted = clamp(parseInt(opts.frames, 10) || 120, 10, 400);
+      const width = clamp(parseInt(opts.width, 10) || 480, 200, 1200);
+      const delay = clamp(parseInt(opts.delay, 10) || 400, 100, 2000);
+      const count = Math.min(framesWanted, total);
+      const indices = [];
+      for (let i = 0; i < count; i += 1) {
+        indices.push(Math.round(i * (total - 1) / Math.max(1, count - 1)));
+      }
+      const saved = { on: this.step.on, i: this.step.i, tiles: this.layers.tiles };
+      this.stopStepPlay();
+      this.step.on = true;
+      // 底图瓦片跨域会让 canvas 永久被污染（即使之后不画），导出时换一块干净画布
+      this.layers.tiles = false;
+      const exportCanvas = document.createElement('canvas');
+      exportCanvas.width = this.canvas.width;
+      exportCanvas.height = this.canvas.height;
+      const savedCtx = this.ctx;
+      this.ctx = exportCanvas.getContext('2d', { willReadFrequently: true });
+      const height = Math.max(120, Math.round(this.h * width / Math.max(1, this.w)));
+      const tmp = document.createElement('canvas');
+      tmp.width = width;
+      tmp.height = height;
+      const tctx = tmp.getContext('2d', { willReadFrequently: true });
+      const frames = [];
+      for (let n = 0; n < indices.length; n += 1) {
+        this.step.i = indices[n];
+        this.draw();
+        tctx.drawImage(exportCanvas, 0, 0, width, height);
+        const img = tctx.getImageData(0, 0, width, height).data;
+        const idx = new Uint8Array(width * height);
+        for (let p = 0, q = 0; p < idx.length; p += 1, q += 4) {
+          const r6 = Math.round(img[q] / 51);
+          const g6 = Math.round(img[q + 1] / 51);
+          const b6 = Math.round(img[q + 2] / 51);
+          idx[p] = r6 * 36 + g6 * 6 + b6;
+        }
+        frames.push(idx);
+        if (progress) progress((n + 1) / indices.length);
+        // 让出主线程，避免长任务卡死
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      this.ctx = savedCtx;
+      this.step.on = saved.on;
+      this.step.i = saved.i;
+      this.layers.tiles = saved.tiles;
+      this.updateAttribution();
+      this.dirty = true;
+      return buildGif(width, height, frames, Math.max(2, Math.round(delay / 10)));
+    }
+
+    toggleSelected(p) {
+      if (this.selected.has(p.i)) this.selected.delete(p.i);
+      else this.selected.add(p.i);
+    }
+
+    drawSelection() {
+      if (!this.selMode) return;
+      const ctx = this.ctx;
+      const stroke = 'rgba(164, 139, 255, 0.95)';
+      const drawShape = (s, alpha, dashed) => {
+        if (!s) return;
+        ctx.save();
+        ctx.beginPath();
+        if (s.type === 'circle') {
+          const [cx, cy] = this.project(s.c[0], s.c[1]);
+          ctx.arc(cx, cy, Math.max(1, s.r * this.view.k), 0, Math.PI * 2);
+        } else {
+          const pts = s.type === 'rect'
+            ? [[s.a[0], s.a[1]], [s.b[0], s.a[1]], [s.b[0], s.b[1]], [s.a[0], s.b[1]]]
+            : s.pts;
+          pts.forEach((p, i) => {
+            const [px, py] = this.project(p[0], p[1]);
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          });
+          ctx.closePath();
+        }
+        // 约 40% 透明度填充（目标 7 需求），描边保持不透明
+        ctx.fillStyle = `rgba(124, 92, 255, ${alpha})`;
+        ctx.fill();
+        ctx.setLineDash(dashed ? [7, 5] : []);
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+      };
+      drawShape(this.selShape, 0.4, false);
+      drawShape(this.selDraft, 0.16, true);
+      // 顶点手柄（可拖动）
+      ctx.save();
+      this.selHandles().forEach((h) => {
+        const [hx, hy] = this.project(h[0], h[1]);
+        ctx.beginPath();
+        ctx.arc(hx, hy, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#fff';
+        ctx.fill();
+        ctx.strokeStyle = '#8b6eff';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+
+    drawPortals() {
+      const ctx = this.ctx;
+      const outgoing = new Set();
+      if (this.result && this.result.ownership) {
+        (this.result.ownership.outgoing || []).forEach((i) => outgoing.add(i));
+      }
+      ctx.save();
+      ctx.font = '10px ui-monospace, Consolas, monospace';
+      this.portals.forEach((p) => {
+        const [sx, sy] = this.project(p.x, p.y);
+        if (sx < -40 || sy < -40 || sx > this.w + 40 || sy > this.h + 40) return;
+        const hull = outgoing.has(p.i);
+        const hovered = this.hover && this.hover.i === p.i;
+        ctx.beginPath();
+        ctx.arc(sx, sy, hull ? 6 : 4.2, 0, Math.PI * 2);
+        ctx.fillStyle = hull ? '#ff6ec7' : '#4dd0e1';
+        ctx.shadowColor = hull ? 'rgba(255, 110, 199, 0.8)' : 'rgba(77, 208, 225, 0.7)';
+        ctx.shadowBlur = hovered ? 16 : 6;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.lineWidth = 1.1;
+        ctx.strokeStyle = hovered ? '#fff' : 'rgba(255, 255, 255, 0.5)';
+        ctx.stroke();
+        if (this.selected.has(p.i)) {
+          ctx.beginPath();
+          ctx.arc(sx, sy, 9, 0, Math.PI * 2);
+          ctx.strokeStyle = '#a48bff';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+        if (this.portals.length <= 120) {
+          ctx.fillStyle = 'rgba(226, 231, 255, 0.8)';
+          ctx.fillText(String(p.i), sx + 6, sy - 6);
+        }
+      });
+      ctx.restore();
+    }
+
+    updateScale() {
+      if (!this.scaleText) return;
+      const target = 90 / this.view.k;
+      const step = this.niceStep(target);
+      const px = step * this.view.k;
+      this.scaleText.textContent = step >= 1000 ? fmtMeters(step) : fmtMeters(step);
+      if (this.scaleLine) this.scaleLine.style.width = Math.round(px) + 'px';
+    }
+
+    updateLegend() {
+      const legend = $('#map-legend');
+      if (!legend) return;
+      if (!this.result) { legend.hidden = true; return; }
+      legend.hidden = false;
+      const r = this.result.stats;
+      const swatches = (label) => {
+        const cells = PALETTE.map((c, i) =>
+          `<span class="swatch" style="background:${c}" title="第 ${i + 1} 档"></span>`).join('');
+        return `<div style="margin-top:6px">${label}</div><div class="legend-swatches">${cells}</div>`;
+      };
+      const layerMode = this.layers.layers;
+      const layerSwatches = LAYER_COLORS.map((c, i) =>
+        `<span class="swatch" style="background:${c}" title="第 ${i + 1} 层${i === LAYER_COLORS.length - 1 ? '及以上' : ''}"></span>`).join('');
+      legend.innerHTML = layerMode ? `
+        <div>field 层数（浅 → 深，共 ${LAYER_COLORS.length} 档）</div>
+        <div class="legend-swatches">${layerSwatches}</div>
+        <div style="margin-top:4px;color:#9aa7c7">点击地图任意位置显示该处层数</div>
+        <div style="margin-top:6px">
+          <span class="chip out">粉</span>
+          <span class="chip in">青</span> portal
+        </div>
+      ` : `
+        ${swatches('field 建造顺序（左早 → 右晚）')}
+        ${swatches('link 建造顺序（左早 → 右晚）')}
+        <div style="margin-top:6px">
+          <span class="chip out">粉</span>
+          <span class="chip in">青</span> portal
+        </div>
+        ${r.under_field_violations ? `<div style="margin-top:6px;color:#ff8d9c">红虚线 = Field 内超长 link</div>` : ''}
+      `;
+    }
+
+    flashLegend(text) {
+      const legend = $('#map-legend');
+      if (!legend) return;
+      legend.hidden = false;
+      legend.textContent = text;
+      setTimeout(() => { legend.hidden = !this.result; this.dirty = true; }, 3200);
+    }
+
+    updateHover(sx, sy) {
+      let best = null;
+      let bestD = 12 * 12;
+      this.portals.forEach((p) => {
+        const [px, py] = this.project(p.x, p.y);
+        const d = (px - sx) * (px - sx) + (py - sy) * (py - sy);
+        if (d < bestD) { bestD = d; best = p; }
+      });
+      this.hover = best;
+      this.dirty = true;
+      if (!best) { this.hideTooltip(); return; }
+      const [px, py] = this.project(best.x, best.y);
+      const tip = this.tooltip;
+      tip.hidden = false;
+      tip.style.left = Math.min(this.w - 190, Math.max(6, px + 12)) + 'px';
+      tip.style.top = Math.min(this.h - 70, Math.max(6, py - 10)) + 'px';
+      const links = (this.result && this.result.links) || [];
+      const linksIn = links.filter((l) => l.d === best.i).length;
+      const linksOut = links.filter((l) => l.o === best.i).length;
+      tip.innerHTML = `<b>${esc(best.name)}</b><br>
+        <span class="k">keys</span> ${fmtInt(best.keys)} ·
+        <span class="k">in-degree</span> ${fmtInt(best.in_degree)} ${best.sbul ? '· SBUL' : ''}
+        <br>
+        <span class="k">links in</span> ${fmtInt(linksIn)} ·
+        <span class="k">links out</span> ${fmtInt(linksOut)}<br>
+        <span class="k">${best.lat.toFixed(6)}, ${best.lon.toFixed(6)}</span>`;
+    }
+
+    countFieldDepthAt(x, y) {
+      const fields = (this.result && this.result.fields) || [];
+      const portals = (this.result && this.result.portals) || [];
+      let depth = 0;
+      for (const fld of fields) {
+        const idx = fld.vertices || [];
+        if (idx.length !== 3) continue;
+        const a = portals[idx[0]], b = portals[idx[1]], c = portals[idx[2]];
+        if (!a || !b || !c) continue;
+        if (pointInTriangle(x, y, a.x, a.y, b.x, b.y, c.x, c.y)) depth += 1;
+      }
+      return depth;
+    }
+
+    drawLayerProbe() {
+      if (!this.layerProbe || !this.layers.layers) return;
+      const ctx = this.ctx;
+      const [sx, sy] = this.project(this.layerProbe.x, this.layerProbe.y);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(sx, sy, 6, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255, 255, 255, .85)';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#7c5cff';
+      ctx.stroke();
+      const label = this.layerProbe.depth + ' 层';
+      ctx.font = '600 12px system-ui, sans-serif';
+      const tw = ctx.measureText(label).width;
+      ctx.fillStyle = 'rgba(10, 12, 22, .82)';
+      ctx.fillRect(sx + 10, sy - 16, tw + 10, 20);
+      ctx.fillStyle = '#fff';
+      ctx.fillText(label, sx + 15, sy - 2);
+      ctx.restore();
+    }
+
+    hideTooltip() {
+      if (this.tooltip) this.tooltip.hidden = true;
+    }
+  }
+
+  // ================================================================== UI
+  const map = new MaxfieldMap(
+    $('#map'), $('#map-tooltip'), $('#scale-text'), $('#scale-line'));
+  // 便于调试/自动化测试检查坐标换算（不影响正常使用）。
+  window.app = { map };
+
+  // 地图 Alt+点击：快速把 portal 加进/移出「指定顶点」（最多 3 个）。
+  map.onVertexPick = (name) => {
+    const el = $('#start-vertices');
+    if (!el) return;
+    const names = el.value.split(/[,，、;]/).map((x) => x.trim()).filter(Boolean);
+    const at = names.indexOf(name);
+    if (at >= 0) names.splice(at, 1);
+    else {
+      names.push(name);
+      if (names.length > 3) names.splice(0, names.length - 3);
+    }
+    el.value = names.join(', ');
+    showNotice('已选顶点：' + (names.join('、') || '（空）') +
+      (names.length > 3 ? '' : '（Alt+点击可取消，最多 3 个）'));
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+
+  // ------------------------------------------------------------------ boot
+  function wireDelayTips() {
+    // [data-tip]：悬停 2 秒后显示说明（fixed 定位，跨面板）。
+    let layer = null;
+    let timer = null;
+    const hide = () => {
+      clearTimeout(timer);
+      timer = null;
+      if (layer) { layer.remove(); layer = null; }
+    };
+    document.querySelectorAll('[data-tip]').forEach((el) => {
+      el.addEventListener('mouseenter', () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          hide();
+          layer = document.createElement('div');
+          layer.className = 'delay-tip';
+          layer.textContent = el.getAttribute('data-tip');
+          document.body.appendChild(layer);
+          const r = el.getBoundingClientRect();
+          const pad = 10;
+          const width = layer.offsetWidth;
+          let left = r.left;
+          if (left + width > window.innerWidth - pad) {
+            left = window.innerWidth - pad - width;
+          }
+          layer.style.left = Math.max(pad, left) + 'px';
+          layer.style.top = (r.bottom + 8) + 'px';
+        }, 2000);
+      });
+      el.addEventListener('mouseleave', hide);
+      el.addEventListener('click', hide);
+    });
+  }
+
+  async function boot() {
+    wireForm();
+    wireDelayTips();
+    wireImport();
+    wireTips();
+    wireTabs();
+    wireMapButtons();
+    wireBasemap();
+    wireSteps();
+    wireSelection();
+    wireGifDialog();
+    wireSettings();
+    applyTheme(themePref());
+    setInterval(() => { if (themePref() === 'auto') applyTheme('auto'); }, 60000);
+    restoreForm();
+    updatePortalCount();
+    updateEmptyHint();
+    const badge = $('#portal-count');
+    if (badge) {
+      badge.addEventListener('click', () => {
+        const box = $('#portal-warnings');
+        if (box && state.portalWarnings.length) box.hidden = !box.hidden;
+      });
+    }
+    map.resize();
+    try {
+      const cfg = await api('/api/config');
+      state.config = cfg;
+      $('#version').textContent = `后端 v${cfg.version} · Maxfield ${cfg.maxfield_version}`;
+      applyConfigLimits(cfg);
+      applyAssistantConfig(cfg.assistant);
+    } catch (err) {
+      showError('无法连接后端：' + err.message);
+    }
+    refreshHistory();
+    let restored = false;
+    const last = localStorage.getItem('maxfield.lastJob');
+    if (last) {
+      try {
+        const job = await api('/api/jobs/' + encodeURIComponent(last));
+        if (job.state === 'done') {
+          await loadJob(last);
+          restored = true;
+        } else if (job.state === 'running' || job.state === 'queued') {
+          attachJob(job);
+          restored = true;
+        }
+      } catch (err) { /* stale id: fall through to latest */ }
+    }
+    // 没有可恢复的任务时，自动打开最近一次成功的结果，
+    // 这样「概况 → 调试」随时能看到上次的后端输出。
+    if (!restored) await loadLatest();
+  }
+
+  function applyConfigLimits(cfg) {
+    const limits = cfg.limits || {};
+    Object.entries(limits).forEach(([key, lim]) => {
+      const input = $('#' + key);
+      if (input) {
+        input.min = lim.min;
+        input.max = lim.max;
+        input.dataset.min = lim.min;
+        input.dataset.max = lim.max;
+      }
+    });
+    if (!localStorage.getItem('maxfield.form')) {
+      setParamInputs(cfg.defaults);
+    }
+  }
+
+  function setParamInputs(defaults) {
+    if (!defaults) return;
+    ['num_agents', 'num_field_iterations', 'num_cpus', 'max_route_solutions',
+      'max_route_runtime'].forEach((key) => {
+      if (defaults[key] != null && $('#' + key)) $('#' + key).value = defaults[key];
+    });
+    if (defaults.under_field_limit != null) {
+      $('#under_field_limit').value = defaults.under_field_limit;
+      syncPresetFromLimit(defaults.under_field_limit);
+    }
+    if (defaults.output_csv != null) $('#output_csv').checked = !!defaults.output_csv;
+    if (defaults.images != null) $('#images').checked = !!defaults.images;
+    if (defaults.step_plots != null) $('#step_plots').checked = !!defaults.step_plots;
+    if (defaults.mode && $('#mode')) { $('#mode').value = defaults.mode; syncModeInputs(); }
+    if (defaults.layers != null && $('#layers')) $('#layers').value = defaults.layers;
+  }
+
+  function syncPresetFromLimit(value) {
+    const sel = $('#under_field_preset');
+    const num = Number(value);
+    if (num === 2000) sel.value = '2000';
+    else if (num === 500) sel.value = '500';
+    else if (num === 0) sel.value = '0';
+    else sel.value = 'custom';
+  }
+
+  function wireMapButtons() {
+    $$('[data-map]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const action = btn.dataset.map;
+        if (action === 'zoom-in') map.zoomAt(map.w / 2, map.h / 2, 1.5);
+        else if (action === 'zoom-out') map.zoomAt(map.w / 2, map.h / 2, 1 / 1.5);
+        else if (action === 'fit') map.fit();
+        else if (action === 'toggle-tiles') {
+          if (map.tilesOff) { map.tilesOff = false; map.tileFailures = 0; }
+          map.layers.tiles = !map.layers.tiles;
+          btn.classList.toggle('active', map.layers.tiles);
+          map.updateAttribution();
+          map.dirty = true;
+        } else if (action === 'toggle-fields') {
+          map.layers.fields = !map.layers.fields;
+          btn.classList.toggle('active', map.layers.fields);
+          map.dirty = true;
+        } else if (action === 'toggle-links') {
+          map.layers.links = !map.layers.links;
+          btn.classList.toggle('active', map.layers.links);
+          map.dirty = true;
+        } else if (action === 'toggle-portals') {
+          map.layers.portals = !map.layers.portals;
+          btn.classList.toggle('active', map.layers.portals);
+          map.dirty = true;
+        } else if (action === 'toggle-layers') {
+          map.layers.layers = !map.layers.layers;
+          btn.classList.toggle('active', map.layers.layers);
+          map.updateLegend();
+          map.dirty = true;
+        }
+        map.dirty = true;
+      });
+    });
+  }
+
+  // 分区（目标 7 升级）：地图上矩形/多边形/圆形圈选 portal，写入左侧
+  // 「区域软约束」；区域名可改，加入/移除都直接改分区行。
+  function wireSelection() {
+    const btn = $('#sel-toggle');
+    const panel = $('#sel-panel');
+    if (!btn || !panel) return;
+    const typeSel = $('#sel-type');
+    const hint = $('#sel-hint');
+    const hints = {
+      rect: '矩形：按住左键拖出矩形；单击可单选/取消 Po，选中的 Po 会加入分区。',
+      poly: '多边形：逐点单击添加顶点，回到起点或双击闭合；闭合后拖白点改顶点。',
+      circle: '圆形：按住拖拽，圆心到光标距离为半径；闭合后拖白点改半径/圆心。',
+    };
+    const sync = () => {
+      btn.classList.toggle('active', map.selMode);
+      panel.hidden = !map.selMode;
+      if (typeSel) typeSel.value = map.selShapeType;
+      if (hint) hint.textContent = hints[map.selShapeType] || hints.rect;
+      const nameEl = $('#sel-zone-name');
+      if (nameEl && !nameEl.value.trim()) nameEl.value = '分区A';
+      updateSelCount();
+    };
+    const clearShape = () => {
+      map.selected.clear();
+      map.selShape = null;
+      map.selDraft = null;
+      map.selHistory = [];
+      map.selSave();
+      map.dirty = true;
+      updateSelCount();
+    };
+    const toggle = (on) => {
+      map.selMode = (on === undefined) ? !map.selMode : !!on;
+      if (!map.selMode) clearShape();
+      else if (!map.selShape && !map.selDraft) map.selLoad();
+      map.dirty = true;
+      sync();
+    };
+    btn.addEventListener('click', () => {
+      toggle();
+      if (map.selMode) {
+        showNotice('分区模式：' + (hints[map.selShapeType] || hints.rect)
+          + ' 选好后点「加入分区」。');
+      }
+    });
+    if (typeSel) {
+      typeSel.addEventListener('change', () => {
+        map.selShapeType = typeSel.value;
+        clearShape();
+        map.dirty = true;
+        sync();
+      });
+    }
+    const close = $('#sel-close');
+    if (close) close.addEventListener('click', () => toggle(false));
+    map.onSelection = () => updateSelCount();
+    const undo = $('#sel-undo');
+    if (undo) undo.addEventListener('click', () => map.selUndo());
+    const share = $('#sel-share');
+    if (share) share.addEventListener('click', () => map.selShare());
+    document.addEventListener('keydown', (ev) => {
+      if (!map.selMode) return;
+      const tag = (ev.target && ev.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
+        ev.preventDefault();
+        map.selUndo();
+      }
+    });
+    const clear = $('#sel-clear');
+    if (clear) clear.addEventListener('click', () => { clearShape(); sync(); });
+    ['sel-keep', 'sel-exclude', 'sel-invert'].forEach((id) => {
+      const el = $('#' + id);
+      if (el) el.addEventListener('click', () => applySelection(
+        id === 'sel-keep' ? 'keep' : (id === 'sel-exclude' ? 'exclude' : 'invert')));
+    });
+    sync();
+  }
+
+  function updateSelCount() {
+    const el = $('#sel-count');
+    if (el) el.textContent = `已选 ${map.selected.size} 个 portal`;
+    const names = $('#sel-names');
+    if (!names) return;
+    const list = Array.from(map.selected).map((i) => {
+      const p = map.portals.find((q) => q.i === i);
+      return p ? p.name : String(i + 1);
+    });
+    names.textContent = list.length ? list.slice(0, 40).join('、')
+      + (list.length > 40 ? ' …' : '') : '未选中任何 portal';
+  }
+
+  function selectedNames() {
+    const names = new Set();
+    map.selected.forEach((i) => {
+      const portal = map.portals.find((p) => p.i === i);
+      if (portal) names.add(portal.name);
+    });
+    return names;
+  }
+
+  function zoneName() {
+    const el = $('#sel-zone-name');
+    const v = el ? el.value.trim() : '';
+    return v || '分区A';
+  }
+
+  function zoneLines(text) {
+    return String(text || '').split('\n').filter((l) => l.trim());
+  }
+
+  function addSelectedToZone() {
+    const names = selectedNames();
+    if (!names.size) {
+      showError('请先在地图上选择 portal');
+      return;
+    }
+    const zonesEl = $('#zones');
+    if (!zonesEl) {
+      showError('页面缺少「区域软约束」输入框');
+      return;
+    }
+    const name = zoneName();
+    const lines = zoneLines(zonesEl.value);
+    const members = new Map();
+    const order = [];
+    lines.forEach((l) => {
+      const p = l.indexOf(':');
+      if (p <= 0) return;
+      const z = l.slice(0, p).trim();
+      if (!z || members.has(z)) return;
+      order.push(z);
+      members.set(z, l.slice(p + 1).split(/[,，、]/).map((s) => s.trim()).filter(Boolean));
+    });
+    // 一个 Po 只属于一个分区：加入新分区时从其他分区移出
+    members.forEach((arr, z) => {
+      if (z === name) return;
+      const rest = arr.filter((n) => !names.has(n));
+      if (rest.length) members.set(z, rest);
+      else members.delete(z);
+    });
+    const cur = members.get(name) || [];
+    names.forEach((n) => { if (!cur.includes(n)) cur.push(n); });
+    members.set(name, cur);
+    const out = [];
+    order.forEach((z) => { if (members.has(z)) out.push(`${z}: ${members.get(z).join(', ')}`); });
+    if (!order.includes(name)) out.push(`${name}: ${cur.join(', ')}`);
+    zonesEl.value = out.join('\n');
+    zonesEl.dispatchEvent(new Event('input', { bubbles: true }));
+    showNotice(`已加入分区「${name}」：${names.size} 个 portal（一个 Po 只属于一个分区，区域是软约束）。`);
+  }
+
+  function removeSelectedFromZone() {
+    const names = selectedNames();
+    if (!names.size) {
+      showError('请先在地图上选择 portal');
+      return;
+    }
+    const zonesEl = $('#zones');
+    if (!zonesEl) return;
+    const name = zoneName();
+    const lines = zoneLines(zonesEl.value);
+    const idx = lines.findIndex((l) => {
+      const p = l.indexOf(':');
+      return p > 0 && l.slice(0, p).trim() === name;
+    });
+    if (idx < 0) {
+      showError(`区域软约束里还没有分区「${name}」`);
+      return;
+    }
+    const rest = lines[idx].slice(lines[idx].indexOf(':') + 1)
+      .split(/[,，、]/).map((s) => s.trim()).filter(Boolean)
+      .filter((n) => !names.has(n));
+    if (rest.length) lines[idx] = `${name}: ${rest.join(', ')}`;
+    else lines.splice(idx, 1);
+    zonesEl.value = lines.join('\n');
+    zonesEl.dispatchEvent(new Event('input', { bubbles: true }));
+    showNotice(rest.length
+      ? `已从分区「${name}」移除 ${names.size} 个 portal。`
+      : `分区「${name}」已空，分区行已移除。`);
+  }
+
+  function applySelection(kind) {
+    if (kind === 'invert') {
+      const flipped = new Set();
+      map.portals.forEach((p) => {
+        if (!map.selected.has(p.i)) flipped.add(p.i);
+      });
+      map.selected = flipped;
+      map.dirty = true;
+      updateSelCount();
+      showNotice(`已反选：当前 ${flipped.size} 个 portal。`);
+      return;
+    }
+    if (kind === 'keep') {
+      addSelectedToZone();
+      return;
+    }
+    if (kind === 'exclude') {
+      removeSelectedFromZone();
+    }
+  }
+
+  function wireBasemap() {
+    const sel = $('#basemap');
+    if (!sel) return;
+    sel.value = String(map.tileProvider);
+    sel.addEventListener('change', () => map.setTileProvider(Number(sel.value), true));
+  }
+
+  function wireSteps() {
+    const toggle = $('#step-toggle');
+    if (toggle) toggle.addEventListener('click', () => map.stepToggle());
+    $$('[data-step]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const action = btn.dataset.step;
+        if (action === 'prev') map.stepPrev();
+        else if (action === 'next') map.stepNext();
+        else if (action === 'play') map.stepPlayToggle();
+      });
+    });
+    const speed = $('#step-speed');
+    if (speed) {
+      speed.value = window.localStorage.getItem('maxfield.stepspeed') || '400';
+      speed.addEventListener('change', () => {
+        try { window.localStorage.setItem('maxfield.stepspeed', speed.value); } catch (e) { /* ignore */ }
+        if (map.step.timer) { map.stopStepPlay(); map.stepPlayToggle(); }
+      });
+    }
+    const exit = $('#step-exit');
+    if (exit) exit.addEventListener('click', () => map.stepExit());
+    const gif = $('#gif-btn');
+    if (gif) gif.addEventListener('click', () => openGifDialog());
+    window.addEventListener('keydown', (ev) => {
+      if (!map.step.on) return;
+      if (ev.key === 'ArrowRight') { map.stepNext(); ev.preventDefault(); }
+      else if (ev.key === 'ArrowLeft') { map.stepPrev(); ev.preventDefault(); }
+      else if (ev.key === ' ') { map.stepPlayToggle(); ev.preventDefault(); }
+    });
+  }
+
+  function gifFrameEstimate() {
+    const total = map.stepTotal();
+    const el = $('#gif-frames');
+    const want = parseInt((el || {}).value || '120', 10) || 120;
+    return Math.min(Math.max(10, want), Math.max(1, total));
+  }
+
+  function updateGifEstimate() {
+    const el = $('#gif-estimate');
+    if (!el) return;
+    const total = map.stepTotal();
+    if (!total) {
+      el.textContent = '当前没有可导出的任务';
+      return;
+    }
+    el.textContent = `共 ${total} 步 → 采样 ${gifFrameEstimate()} 帧`;
+  }
+
+  function openGifDialog() {
+    if (!map.stepTotal()) {
+      showError('还没有可导出的任务：先完成一次计算，或打开历史任务。');
+      return;
+    }
+    const modal = $('#gif-modal');
+    if (!modal) return;
+    updateGifEstimate();
+    modal.hidden = false;
+    const first = $('#gif-frames');
+    if (first) first.focus();
+  }
+
+  function closeGifDialog() {
+    const modal = $('#gif-modal');
+    if (modal) modal.hidden = true;
+  }
+
+  async function runGifExport() {
+    closeGifDialog();
+    const gif = $('#gif-btn');
+    const label = gif ? gif.textContent : '';
+    if (gif) { gif.disabled = true; gif.textContent = 'GIF 0%'; }
+    try {
+      const opts = {
+        frames: parseInt(($('#gif-frames') || {}).value || '120', 10) || 120,
+        width: parseInt(($('#gif-width') || {}).value || '480', 10) || 480,
+        delay: parseInt(($('#gif-delay') || {}).value || '400', 10) || 400,
+      };
+      const bytes = await map.exportGif((p) => {
+        if (gif) gif.textContent = 'GIF ' + Math.round(p * 100) + '%';
+      }, opts);
+      const blob = new Blob([bytes], { type: 'image/gif' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const now = new Date();
+      const p2 = (n) => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}${p2(now.getMonth() + 1)}${p2(now.getDate())}${p2(now.getHours())}${p2(now.getMinutes())}`;
+      a.href = url;
+      a.download = `maxfield_steps_${stamp}.gif`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 8000);
+      showInfo('分帧图已生成并开始下载');
+    } catch (err) {
+      showError('GIF 生成失败：' + (err && err.message ? err.message : err));
+    } finally {
+      if (gif) {
+        gif.textContent = label;
+        gif.disabled = !(map.stepTotal() > 0);
+      }
+      map.updateStepUI();
+    }
+  }
+
+  function wireGifDialog() {
+    const modal = $('#gif-modal');
+    if (!modal) return;
+    ['#gif-close', '#gif-cancel'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.addEventListener('click', closeGifDialog);
+    });
+    modal.addEventListener('click', (ev) => {
+      if (ev.target === modal) closeGifDialog();
+    });
+    const frames = $('#gif-frames');
+    if (frames) frames.addEventListener('input', updateGifEstimate);
+    const go = $('#gif-go');
+    if (go) go.addEventListener('click', runGifExport);
+  }
+
+  function wireTabs() {
+    $$('.tabs button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        $$('.tabs button').forEach((b) => b.classList.remove('active'));
+        $$('.tab-pane').forEach((p) => p.classList.remove('active'));
+        btn.classList.add('active');
+        $('#tab-' + btn.dataset.tab).classList.add('active');
+      });
+    });
+  }
+
+  // ------------------------------------------------------------------ form
+  function collectParams() {
+    const num = (id) => Number($('#' + id).value);
+    return {
+      num_agents: num('num_agents'),
+      num_field_iterations: num('num_field_iterations'),
+      num_cpus: num('num_cpus'),
+      max_route_solutions: num('max_route_solutions'),
+      max_route_runtime: num('max_route_runtime'),
+      under_field_limit: num('under_field_limit'),
+      output_csv: $('#output_csv').checked,
+      images: $('#images').checked,
+      step_plots: $('#step_plots').checked,
+      mode: $('#mode').value || 'maximize',
+      layers: Number($('#layers').value) || 5,
+      zones_text: $('#zones') ? $('#zones').value.trim() : '',
+      zones_blocked_text: $('#zones-blocked') ? $('#zones-blocked').value.trim() : '',
+      start_vertices: $('#start-vertices') ? $('#start-vertices').value.trim() : '',
+    };
+  }
+
+  function saveForm() {
+    localStorage.setItem('maxfield.portals', $('#portals').value);
+    localStorage.setItem('maxfield.form', JSON.stringify(collectParams()));
+  }
+
+  function syncModeInputs() {
+    const mode = $('#mode') ? $('#mode').value : 'maximize';
+    const wrap = $('#layers-wrap');
+    if (wrap) wrap.hidden = mode !== 'perfect';
+  }
+
+  function restoreForm() {
+    const text = localStorage.getItem('maxfield.portals');
+    if (text) $('#portals').value = text;
+    const form = localStorage.getItem('maxfield.form');
+    if (form) {
+      try {
+        const p = JSON.parse(form);
+        ['num_agents', 'num_field_iterations', 'num_cpus',
+          'max_route_solutions', 'max_route_runtime', 'under_field_limit']
+          .forEach((key) => { if (p[key] != null) $('#' + key).value = p[key]; });
+        ['output_csv', 'images', 'step_plots'].forEach((key) => {
+          if (p[key] != null) $('#' + key).checked = !!p[key];
+        });
+        if (p.mode && $('#mode')) $('#mode').value = p.mode;
+        if (p.layers != null && $('#layers')) $('#layers').value = p.layers;
+        if (p.zones_text != null && $('#zones')) $('#zones').value = p.zones_text;
+    if (p.zones_blocked_text != null && $('#zones-blocked')) {
+      $('#zones-blocked').value = p.zones_blocked_text;
+    }
+        if (p.start_vertices && $('#start-vertices')) {
+          $('#start-vertices').value = p.start_vertices;
+        }
+        syncPresetFromLimit($('#under_field_limit').value);
+        syncModeInputs();
+      } catch (e) { /* ignore */ }
+    }
+    const parsed = parsePortals($('#portals').value);
+    state.portals = parsed.portals;
+    updatePortalCount(parsed.warnings);
+    updateEmptyHint();
+    map.setData(parsed.portals, null);
+  }
+
+  function wireForm() {
+    $('#portals').addEventListener('input', () => {
+      applyPortalText($('#portals').value);
+    });
+    ['num_agents', 'num_field_iterations', 'num_cpus', 'max_route_solutions',
+      'max_route_runtime', 'under_field_limit'].forEach((id) => {
+      $('#' + id).addEventListener('input', () => {
+        if (id === 'under_field_limit') syncPresetFromLimit($('#' + id).value);
+        saveForm();
+      });
+    });
+    ['output_csv', 'images', 'step_plots'].forEach((id) => {
+      $('#' + id).addEventListener('change', saveForm);
+    });
+    ['mode', 'layers'].forEach((id) => {
+      const el = $('#' + id);
+      if (!el) return;
+      el.addEventListener('change', () => {
+        syncModeInputs();
+        saveForm();
+      });
+    });
+    syncModeInputs();
+    if ($('#zones')) $('#zones').addEventListener('input', saveForm);
+    if ($('#zones-blocked')) $('#zones-blocked').addEventListener('input', saveForm);
+    if ($('#gates')) $('#gates').addEventListener('input', saveForm);
+    if ($('#start-vertices')) {
+      $('#start-vertices').addEventListener('input', saveForm);
+    }
+    $('#under_field_preset').addEventListener('change', () => {
+      const v = $('#under_field_preset').value;
+      if (v !== 'custom') $('#under_field_limit').value = v;
+      else $('#under_field_limit').focus();
+      saveForm();
+    });
+    $('#plan-form').addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      submitPlan();
+    });
+    $('#cancel-btn').addEventListener('click', cancelJob);
+    $('#fill-example').addEventListener('click', fillExample);
+    $('#clear-portals').addEventListener('click', () => {
+      applyPortalText('');
+    });
+    if ($('#ai-btn')) $('#ai-btn').addEventListener('click', aiGenerate);
+    if ($('#ai-input')) {
+      $('#ai-input').addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+          ev.preventDefault();
+          aiGenerate();
+        }
+      });
+    }
+  }
+
+  // ------------------------------------------------------------ AI assistant
+  function applyAssistantConfig(info) {
+    const btn = $('#ai-btn');
+    if (!btn) return;
+    const configured = !!(info && info.configured);
+    btn.disabled = !configured;
+    btn.title = configured
+      ? '用大模型解析需求并填入参数（' + info.model + '）'
+      : '未配置大模型：点击右上角 ⚙ 设置';
+  }
+
+  // ---------------------------------------------------------------- settings
+  function wireSettings() {
+    const modal = $('#settings-modal');
+    if (!modal) return;
+    $('#settings-btn').addEventListener('click', openSettings);
+    $('#settings-close').addEventListener('click', () => { modal.hidden = true; });
+    $('#settings-cancel').addEventListener('click', () => { modal.hidden = true; });
+    modal.addEventListener('click', (ev) => { if (ev.target === modal) modal.hidden = true; });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && !modal.hidden) modal.hidden = true;
+    });
+    $('#settings-save').addEventListener('click', saveSettings);
+    $('#settings-clear').addEventListener('click', clearSettings);
+  }
+
+  function updateSettingsStatus(info) {
+    info = info || {};
+    const keyHint = $('#set-key-hint');
+    const status = $('#set-status');
+    if (keyHint) {
+      keyHint.textContent = info.has_key ? '已保存 Key（留空保持不变）' : '尚未保存 Key';
+    }
+    if (!status) return;
+    const parts = [info.configured ? '当前已接入' : '当前未接入'];
+    if (info.configured && info.model) parts.push('模型：' + info.model);
+    if (info.source === 'env') parts.push('· 来自服务端环境变量（保存后会覆盖为页面设置）');
+    if (info.base_url) parts.push('· ' + info.base_url);
+    status.textContent = parts.join(' ');
+  }
+
+  async function openSettings() {
+    const modal = $('#settings-modal');
+    try {
+      const res = await api('/api/assistant/config');
+      const info = res.assistant || {};
+      $('#set-base-url').value = info.base_url || '';
+      $('#set-model').value = info.model || '';
+      $('#set-timeout').value = info.timeout || 30;
+      const themeEl = $('#set-theme');
+      if (themeEl) themeEl.value = themePref();
+      $('#set-key').value = '';
+      updateSettingsStatus(info);
+      modal.hidden = false;
+      $('#set-base-url').focus();
+    } catch (err) {
+      showError('读取设置失败：' + err.message);
+    }
+  }
+
+  async function saveSettings() {
+    const btn = $('#settings-save');
+    btn.disabled = true;
+    try {
+      const res = await api('/api/assistant/config', {
+        method: 'POST',
+        body: JSON.stringify({
+          base_url: $('#set-base-url').value.trim(),
+          api_key: $('#set-key').value.trim(),
+          model: $('#set-model').value.trim(),
+          timeout: Number($('#set-timeout').value || 30),
+        }),
+      });
+      updateSettingsStatus(res.assistant || {});
+      applyAssistantConfig(res.assistant || {});
+      const themeEl = $('#set-theme');
+      if (themeEl) applyTheme(themeEl.value || 'auto');
+      $('#set-key').value = '';
+      $('#settings-modal').hidden = true;
+    } catch (err) {
+      showError('保存设置失败：' + err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function clearSettings() {
+    if (!window.confirm('清除服务器上保存的大模型配置？（环境变量配置仍会生效）')) return;
+    try {
+      const res = await api('/api/assistant/config', { method: 'DELETE' });
+      updateSettingsStatus(res.assistant || {});
+      applyAssistantConfig(res.assistant || {});
+      $('#set-key').value = '';
+    } catch (err) {
+      showError('清除设置失败：' + err.message);
+    }
+  }
+
+  function applyAssistantParams(params) {
+    const applied = [];
+    const fieldId = { zones_text: 'zones', zones_blocked_text: 'zones-blocked',
+      start_vertices: 'start-vertices' };
+    Object.entries(params || {}).forEach(([key, value]) => {
+      const el = $('#' + (fieldId[key] || key));
+      if (!el) return;
+      if (el.type === 'checkbox') el.checked = !!value;
+      else el.value = value;
+      applied.push(key);
+    });
+    if (params && params.under_field_limit != null) {
+      syncPresetFromLimit(params.under_field_limit);
+    }
+    if (params && (params.mode || params.layers != null)) syncModeInputs();
+    saveForm();
+    return applied;
+  }
+
+  async function aiGenerate() {
+    const input = $('#ai-input');
+    const btn = $('#ai-btn');
+    const explain = $('#ai-explain');
+    const text = (input.value || '').trim();
+    if (!text) { input.focus(); return; }
+    btn.disabled = true;
+    explain.hidden = false;
+    explain.textContent = '正在解析…';
+    try {
+      const res = await api('/api/assistant', {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      });
+      const applied = applyAssistantParams(res.params || {});
+      const parts = [];
+      if (res.explain) parts.push(res.explain);
+      if (applied.length) {
+        const shown = applied.map((key) => {
+          const el = $('#' + key);
+          const val = !el ? ''
+            : el.type === 'checkbox' ? (el.checked ? '开' : '关')
+              : el.value;
+          return key + '=' + val;
+        });
+        parts.push('已填入：' + shown.join('、'));
+      } else {
+        parts.push('没有可应用的参数');
+      }
+      if (res.model) parts.push('模型：' + res.model);
+      explain.textContent = parts.join(' ｜ ');
+    } catch (err) {
+      explain.textContent = '解析失败：' + err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function fillExample() {
+    try {
+      const res = await fetch('/static/example.txt');
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const text = await res.text();
+      applyPortalText(text);
+    } catch (err) {
+      showError('无法加载示例：' + err.message);
+    }
+  }
+
+  function applyPortalText(text) {
+    $('#portals').value = text;
+    const parsed = parsePortals(text);
+    state.portals = parsed.portals;
+    updatePortalCount(parsed.warnings);
+    updateEmptyHint();
+    map.setData(parsed.portals, null);
+    saveForm();
+  }
+
+  // ------------------------------------------------------------------ CSV import
+  function wireImport() {
+    const input = $('#portal-file');
+    const field = $('#portal-field');
+    if (!input || !field) return;
+    $('#import-btn').addEventListener('click', () => input.click());
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      input.value = '';
+      if (file) importCsvFile(file);
+    });
+    ['dragenter', 'dragover'].forEach((name) => {
+      field.addEventListener(name, (ev) => {
+        ev.preventDefault();
+        field.classList.add('drag');
+      });
+    });
+    ['dragleave', 'drop'].forEach((name) => {
+      field.addEventListener(name, (ev) => {
+        ev.preventDefault();
+        field.classList.remove('drag');
+      });
+    });
+    field.addEventListener('drop', (ev) => {
+      const file = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+      if (file) importCsvFile(file);
+    });
+  }
+
+  // ------------------------------------------------------------------ tips
+  // 参数名后的「!」提示：浮层挂在 <body> 下并 fixed 定位，能跨面板显示且永远在最上层。
+  function wireTips() {
+    const layer = document.createElement('div');
+    layer.id = 'tip-layer';
+    layer.hidden = true;
+    document.body.appendChild(layer);
+
+    function show(tip) {
+      const body = tip.querySelector('.tip-body');
+      if (!body) return;
+      layer.innerHTML = body.innerHTML;
+      layer.hidden = false;
+      const r = tip.getBoundingClientRect();
+      const pad = 12;
+      const w = layer.offsetWidth;
+      const h = layer.offsetHeight;
+      let left = r.left;
+      if (left + w > window.innerWidth - pad) left = window.innerWidth - pad - w;
+      if (left < pad) left = pad;
+      let top = r.bottom + 8;
+      if (top + h > window.innerHeight - pad) top = Math.max(pad, r.top - h - 8);
+      layer.style.left = left + 'px';
+      layer.style.top = top + 'px';
+    }
+
+    function hide() { layer.hidden = true; }
+
+    $$('.tip').forEach((tip) => {
+      tip.addEventListener('mouseenter', () => show(tip));
+      tip.addEventListener('mouseleave', hide);
+      tip.addEventListener('focus', () => show(tip));
+      tip.addEventListener('blur', hide);
+    });
+    window.addEventListener('resize', hide);
+    window.addEventListener('scroll', hide, true);
+  }
+
+  async function importCsvFile(file) {
+    if (file.size > 2 * 1024 * 1024) {
+      showError('文件太大：CSV 上限 2 MB');
+      return;
+    }
+    if (!/\.(csv|txt)$/i.test(file.name)) {
+      showError('请选择 .csv 或 .txt 文件');
+      return;
+    }
+    const btn = $('#import-btn');
+    hideError();
+    const oldLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '导入中…';
+    try {
+      const form = new FormData();
+      form.append('file', file, file.name);
+      const res = await fetch('/api/import', { method: 'POST', body: form });
+      const raw = await res.text();
+      let data = null;
+      try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = { detail: raw }; }
+      if (!res.ok) {
+        throw new Error((data && data.detail) || ('HTTP ' + res.status));
+      }
+      applyPortalText(data.portals_text || '');
+      const extra = data.warnings || [];
+      if (extra.length) setPortalWarnings(extra);
+    } catch (err) {
+      showError('导入失败：' + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = oldLabel;
+    }
+  }
+
+  function setPortalWarnings(warnings) {
+    state.portalWarnings = warnings || [];
+    const box = $('#portal-warnings');
+    if (!box) return;
+    if (!state.portalWarnings.length) {
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+    box.innerHTML = `<div class="warn-head row between">
+        <span>提醒（${state.portalWarnings.length}）</span>
+        <button type="button" class="link-btn" id="warn-close">收起</button>
+      </div>
+      <ul class="warnings">${state.portalWarnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>`;
+    box.hidden = false;
+    const close = $('#warn-close');
+    if (close) close.addEventListener('click', () => { box.hidden = true; });
+  }
+
+  function updatePortalCount(warnings) {
+    const badge = $('#portal-count');
+    const n = state.portals.length;
+    badge.textContent = `${n} 个 portal`;
+    badge.classList.toggle('err', n > 0 && n < 3);
+    setPortalWarnings(warnings);
+    if (warnings && warnings.length) {
+      badge.textContent += ` · ${warnings.length} 条提醒`;
+      badge.classList.add('clickable');
+      badge.title = '点击查看提醒详情';
+    } else {
+      badge.classList.remove('clickable');
+      badge.title = '';
+    }
+    updatePerfectEstimate();
+  }
+
+  // --------------------------------------------- perfect multi-layer estimate
+  // Heuristic, computed locally on import/paste: pick the largest-area
+  // triangle among the portals' convex hull, split the plane by the three
+  // rays from its centroid, and score how balanced the portal counts are.
+  function convexHull(points) {
+    const pts = points.map((p) => [p.lon, p.lat])
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const cross = (o, a, b) =>
+      (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lower = [];
+    for (const p of pts) {
+      while (lower.length >= 2 &&
+             cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
+        lower.pop();
+      }
+      lower.push(p);
+    }
+    const upper = [];
+    for (let i = pts.length - 1; i >= 0; i -= 1) {
+      const p = pts[i];
+      while (upper.length >= 2 &&
+             cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
+        upper.pop();
+      }
+      upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    return lower.concat(upper);
+  }
+
+  function maxAreaTriangle(points) {
+    let pts = points;
+    if (pts.length > 90) {
+      const step = Math.ceil(pts.length / 90);
+      pts = pts.filter((_, i) => i % step === 0);
+    }
+    let best = null;
+    let bestArea = 0;
+    for (let i = 0; i < pts.length - 2; i += 1) {
+      for (let j = i + 1; j < pts.length - 1; j += 1) {
+        for (let k = j + 1; k < pts.length; k += 1) {
+          const area = Math.abs(
+            (pts[j][0] - pts[i][0]) * (pts[k][1] - pts[i][1]) -
+            (pts[k][0] - pts[i][0]) * (pts[j][1] - pts[i][1]));
+          if (area > bestArea) {
+            bestArea = area;
+            best = [pts[i], pts[j], pts[k]];
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  function estimatePerfectRate(portals) {
+    if (!portals || portals.length < 3) return null;
+    const hull = convexHull(portals);
+    const tri = maxAreaTriangle(hull.length >= 3 ? hull : portals);
+    if (!tri) return null;
+    const [a, b, c] = tri;
+    const cx = (a[0] + b[0] + c[0]) / 3;
+    const cy = (a[1] + b[1] + c[1]) / 3;
+    const verts = [[a[0], a[1]], [b[0], b[1]], [c[0], c[1]]];
+    const baseAngle = Math.atan2(verts[0][1] - cy, verts[0][0] - cx);
+    const norm = (value) => {
+      let x = value - baseAngle;
+      while (x < 0) x += Math.PI * 2;
+      while (x >= Math.PI * 2) x -= Math.PI * 2;
+      return x;
+    };
+    const bounds = verts.map(
+      (p) => norm(Math.atan2(p[1] - cy, p[0] - cx))).sort(
+      (x, y) => x - y);
+    const counts = [0, 0, 0];
+    for (const p of portals) {
+      const v = norm(Math.atan2(p.lat - cy, p.lon - cx));
+      let sector = 2;
+      for (let s = 0; s < 2; s += 1) {
+        if (v < bounds[s + 1]) { sector = s; break; }
+      }
+      counts[sector] += 1;
+    }
+    const n = portals.length;
+    const mean = n / 3;
+    const variance = counts.reduce(
+      (sum, value) => sum + (value - mean) ** 2, 0) / 3;
+    const std = Math.sqrt(variance);
+    const cv = mean > 0 ? std / mean : 0;
+    const score = Math.max(0, Math.min(1, 1 - cv / Math.SQRT2));
+    const pct = Math.round(score * 100);
+    const level = pct >= 70 ? '高' : (pct >= 40 ? '中' : '低');
+    const nameOf = (lon, lat) => {
+      const hit = portals.find(
+        (p) => Math.abs(p.lon - lon) < 1e-9 && Math.abs(p.lat - lat) < 1e-9);
+      return hit ? hit.name : `${lon.toFixed(5)},${lat.toFixed(5)}`;
+    };
+    return {
+      pct,
+      level,
+      counts,
+      std,
+      vertices: verts.map((p) => nameOf(p[0], p[1])),
+    };
+  }
+
+  function recommendMode(est) {
+    // 预估越高，越推荐嵌套更深的模式；仅提示，不改当前下拉框。
+    if (est.pct >= 80) return '完美多重';
+    if (est.pct >= 60) return '三顶点多重';
+    if (est.pct >= 40) return '双顶点多重';
+    return '单顶点多重';
+  }
+
+  function updatePerfectEstimate() {
+    const box = $('#perfect-est');
+    if (!box) return;
+    const est = estimatePerfectRate(state.portals);
+    if (!est) { box.hidden = true; return; }
+    box.hidden = false;
+    const dot = $('#est-dot');
+    dot.classList.toggle('mid', est.level === '中');
+    dot.classList.toggle('low', est.level === '低');
+    $('#est-text').textContent =
+      `完美多重率预估 ${est.pct}%（${est.level}） · 三区 ${est.counts.join(' / ')} 个 Po · 标准差 ${est.std.toFixed(1)}`;
+    const recoEl = $('#est-reco');
+    if (recoEl) {
+      recoEl.hidden = false;
+      recoEl.textContent = `推荐：${recommendMode(est)}`;
+    }
+    box.title = `最外三角形顶点：${est.vertices.join('、')}（几何启发式，仅供参考）`;
+  }
+
+  function updateEmptyHint() {
+    const el = $('#map-empty');
+    if (!el) return;
+    // 提示条位于地图下方；导入 Po（或已有结果）后不再显示。
+    el.hidden = Boolean(state.result) || state.portals.length > 0;
+    el.textContent = '在左侧粘贴或上传 portal 列表，然后点击「开始计算」';
+  }
+
+  // ------------------------------------------------------------------ jobs
+  function resetTaskView(portals) {
+    // 开始新任务时清掉上一个任务的内容，恢复初始视图：
+    // 地图只留 portal，任务清单/钥匙/输出文件/JSON/调试 显示占位。
+    state.result = null;
+    state.files = [];
+    state.activeAgent = 0;
+    if (portals && portals.length) map.setData(portals, null);
+    const placeholder = (text) =>
+      `<p class="muted small" style="padding:10px">${text}</p>`;
+    $('#tab-route').innerHTML = placeholder('任务清单将在计算完成后生成。');
+    $('#tab-keys').innerHTML = placeholder('钥匙与准备将在计算完成后生成。');
+    $('#tab-files').innerHTML = placeholder('暂无输出文件。');
+    $('#tab-json').innerHTML = placeholder('结果 JSON 将在计算完成后生成。');
+    $('#tab-debug').innerHTML = '';
+    updateEmptyHint();
+  }
+
+  async function submitPlan() {
+    const parsed = parsePortals($('#portals').value);
+    if (parsed.portals.length < 3) {
+      showError('至少需要 3 个 portal（当前解析出 ' + parsed.portals.length + ' 个）');
+      return;
+    }
+    const params = collectParams();
+    if (!(params.num_agents >= 1)) { showError('探员数量至少为 1'); return; }
+    // 指定顶点的数量按模式校验（单顶点 1、双顶点 1–2、三顶点 1–3、完美/最大化 3；留空自动）。
+    const sv = (params.start_vertices || '').split(/[,，、;；\n]+/).map(s => s.trim()).filter(Boolean);
+    const svLimits = { single: [1, 1], dual: [1, 2], triple: [1, 3], perfect: [3, 3], maximize: [3, 3] };
+    const svLabel = { single: '单顶点多重', dual: '双顶点多重', triple: '三顶点多重', perfect: '完美多重', maximize: '最大化模式' };
+    if (sv.length) {
+      const lim = svLimits[params.mode] || [3, 3];
+      if (sv.length < lim[0] || sv.length > lim[1]) {
+        const need = lim[0] === lim[1] ? `恰好 ${lim[0]} 个` : `${lim[0]}–${lim[1]} 个`;
+        showError(`${svLabel[params.mode] || '该模式'}下「指定顶点」需要 ${need} portal 名（当前 ${sv.length} 个）`);
+        return;
+      }
+    }
+    setRunning(true);
+    hideError();
+    try {
+      const data = await api('/api/plan', {
+        method: 'POST',
+        body: JSON.stringify({ portals: $('#portals').value, params }),
+      });
+      state.result = null;
+      state.files = [];
+      resetTaskView(parsed.portals);
+      attachJob(data.job);
+      localStorage.setItem('maxfield.lastJob', data.job_id);
+      refreshHistory();
+    } catch (err) {
+      setRunning(false);
+      showError('提交失败：' + err.message);
+    }
+  }
+
+  function attachJob(job) {
+    state.job = job;
+    state.jobId = job.id;
+    localStorage.setItem('maxfield.lastJob', job.id);
+    setRunning(true);
+    hideError();
+    if (job.state === 'done') {
+      finishJob(job);
+    } else if (job.state === 'failed') {
+      finishFailed(job);
+    } else {
+      updateProgress(job);
+      startPolling(job.id);
+    }
+  }
+
+  function startPolling(jobId) {
+    stopPolling();
+    state.pollTimer = setInterval(() => pollJob(jobId), 1500);
+    pollJob(jobId);
+  }
+
+  function stopPolling() {
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+  }
+
+  async function pollJob(jobId) {
+    if (jobId !== state.jobId) {
+      // 用户已切换到别的任务：不要再把这个任务的结果盖到界面上。
+      stopPolling();
+      return;
+    }
+    try {
+      const job = await api('/api/jobs/' + encodeURIComponent(jobId) + '?log=1');
+      state.job = job;
+      updateProgress(job);
+      if (job.state === 'done') {
+        stopPolling();
+        finishJob(job);
+      } else if (job.state === 'failed' || job.state === 'canceled') {
+        stopPolling();
+        finishFailed(job);
+      }
+    } catch (err) {
+      stopPolling();
+      setRunning(false);
+      showError('查询任务状态失败：' + err.message);
+    }
+  }
+
+  function updateProgress(job) {
+    $('#progress-wrap').hidden = false;
+    const pct = Math.round((job.progress || 0) * 100);
+    $('#progress-fill').style.width = pct + '%';
+    $('#progress-pct').textContent = pct + '%';
+    $('#progress-msg').textContent = job.message || job.state || '';
+    const logWrap = $('#log-wrap');
+    if (job.log && job.log.length) {
+      logWrap.hidden = false;
+      $('#job-log').textContent = job.log.join('\n');
+      $('#log-count').textContent = `(${job.log.length} 行)`;
+      const pre = $('#job-log');
+      pre.scrollTop = pre.scrollHeight;
+    }
+    if (job.state === 'running' || job.state === 'queued') {
+      $('#run-btn').textContent = '计算中…';
+      renderRunningStats(job);
+      renderDebug(job);
+    }
+  }
+
+  // 结果出来前，概况页显示进度占位，避免「啥也没有」。
+  function renderRunningStats(job) {
+    const pane = $('#tab-stats');
+    let grid = pane.querySelector('.stat-grid.running');
+    if (!grid) {
+      pane.innerHTML = '<div class="stat-grid running"></div>';
+      grid = pane.querySelector('.stat-grid.running');
+    }
+    const pct = Math.round((job.progress || 0) * 100);
+    const msg = String(job.message || job.state || '').replace(/\s+/g, ' ');
+    const started = job.started_at ? new Date(job.started_at).getTime() : Date.now();
+    const elapsed = Math.max(0, Math.round((Date.now() - started) / 1000));
+    const used = job.started_at
+      ? `${Math.floor(elapsed / 60)} 分 ${String(elapsed % 60).padStart(2, '0')} 秒`
+      : '—';
+    // 预计剩余时间按「已用时间 / 当前进度」线性外推；进度过低时不给数字，
+    // 避免开始阶段的 0% 造成荒诞的预计完成时间。
+    const frac = Math.min(1, Math.max(0, Number(job.progress) || 0));
+    const eta = { text: '—', sub: '按已用时间与当前进度推算（仅供参考）' };
+    if (job.state === 'queued') {
+      eta.sub = '排队中，开始计算后估算';
+    } else if (job.started_at && frac > 0.01) {
+      const remain = Math.max(0, elapsed * (1 - frac) / frac);
+      eta.text = remain >= 60
+        ? `${Math.floor(remain / 60)} 分 ${Math.round(remain % 60)} 秒`
+        : `${Math.round(remain)} 秒`;
+      const doneAt = new Date(Date.now() + remain * 1000);
+      eta.sub = `预计完成 ${doneAt.toLocaleTimeString('zh-CN', { hour12: false })}（本机时间）`;
+    }
+    const cards = [
+      { k: '状态', v: job.state === 'queued' ? '排队中' : '计算中', cls: 'hot',
+        d: job.state === 'queued' ? '等待空闲的计算进程' : '结果完成后自动刷新' },
+      { k: '进度', v: pct + '%', d: msg || '生成 field 方案中' },
+      { k: '已用时', v: used, d: '多进程生成阶段完成后进度会快速推进' },
+      { k: '预计剩余时间', v: eta.text, d: eta.sub },
+      { k: '任务', v: job.id, d: '在下方进度条可查看实时状态' },
+    ];
+    grid.innerHTML = cards.map((c) => `
+      <div class="stat ${c.cls || ''}">
+        <div class="k">${esc(c.k)}</div>
+        <div class="v">${esc(c.v)}</div>
+        ${c.d ? `<div class="k" style="margin-top:4px">${esc(c.d)}</div>` : ''}
+      </div>`).join('');
+  }
+
+  async function finishJob(job) {
+    updateProgress(job);
+    setRunning(false);
+    $('#progress-msg').textContent = '完成';
+    try {
+      if (!job.log || !job.log.length) {
+        try {
+          job = await api('/api/jobs/' + encodeURIComponent(job.id) + '?log=1');
+          state.job = job;
+          updateProgress(job);
+        } catch (e) { /* 忽略：拿不到日志不影响结果展示 */ }
+      }
+      const result = await api('/api/jobs/' + encodeURIComponent(job.id) + '/result');
+      await loadResult(result);
+      refreshHistory();
+    } catch (err) {
+      showError('获取结果失败：' + err.message);
+    }
+  }
+
+  function finishFailed(job) {
+    setRunning(false);
+    $('#progress-msg').textContent = job.state === 'canceled' ? '已取消' : '失败';
+    showError((job.state === 'canceled' ? '任务已取消' : '计算失败') + (job.error ? '：' + job.error : ''));
+    if (job.log && job.log.length) {
+      $('#log-wrap').hidden = false;
+      $('#job-log').textContent = job.log.join('\n');
+    }
+    renderDebug(job);
+    refreshHistory();
+  }
+
+  async function cancelJob() {
+    if (!state.jobId) return;
+    try {
+      const job = await api('/api/jobs/' + encodeURIComponent(state.jobId) + '/cancel', { method: 'POST' });
+      state.job = job;
+      if (job.state === 'canceled' || job.state === 'failed') {
+        stopPolling();
+        finishFailed(job);
+      } else {
+        $('#progress-msg').textContent = '正在取消…';
+      }
+    } catch (err) {
+      showError('取消失败：' + err.message);
+    }
+  }
+
+  async function loadResult(result) {
+    state.result = result;
+    const portals = result.portals.map((p) => ({
+      i: p.i, lat: p.lat, lon: p.lon, keys: p.keys, sbul: p.sbul, name: p.name,
+    }));
+    state.portals = portals;
+    map.setData(portals, result);
+    map.fit();
+    updateEmptyHint();
+    renderStats(result);
+    renderDebug(state.job);
+    state.activeAgent = 0;
+    renderRoute(result);
+    renderKeys(result);
+    renderJson(result);
+    await refreshFiles();
+  }
+
+  // ------------------------------------------------------------------ render: stats
+  function renderStats(result) {
+    const s = result.stats;
+    const pane = $('#tab-stats');
+    const area = result.fields.reduce((acc, f) => acc + (f.area_m2 || 0), 0);
+    const perPortal = s.num_portals ? Math.round(s.ap / s.num_portals) : 0;
+    const cards = [
+      { k: '总 AP', v: fmtInt(s.ap), cls: 'hot',
+        d: `portal ${fmtInt(s.ap_portals)} · link ${fmtInt(s.ap_links)} · field ${fmtInt(s.ap_fields)}` },
+      { k: 'link 数', v: fmtInt(s.num_links), d: '每条 link 313 AP' },
+      { k: 'field 数', v: fmtInt(s.num_fields), d: '每个 field 1250 AP' },
+      { k: 'AP / portal', v: fmtInt(perPortal), d: '越高越好' },
+      { k: '单 agent 总长', v: (s.single_agent_length_m / 1000).toFixed(2), u: 'km',
+        d: '全部 link 长度之和' },
+      { k: '建造耗时', v: fmtClock(s.build_time_s), d: '含并行探员的模拟耗时' },
+      { k: '探员数', v: fmtInt(s.num_agents), d: '同时施工的探员' },
+      { k: '最多需 key', v: fmtInt(s.max_keys), d: '单个 portal 最多需要的 key' },
+      { k: 'Field 下 link', v: fmtInt(s.under_field_links), cls: s.under_field_violations ? 'bad' : 'ok',
+        d: `超过 ${fmtMeters(result.meta.params.under_field_limit || 0)} 的 ${fmtInt(s.under_field_violations)} 条` },
+      { k: '跨区 link', v: s.cross_zone_links ? fmtInt(s.cross_zone_links) : '—',
+        cls: s.cross_zone_links ? 'warn' : '',
+        d: s.cross_zone_links ? '允许串区：优先同区，允许跨区' : '未填区域时为 —' },
+      { k: '禁止串区移动', v: s.zone_crossings ? fmtInt(s.zone_crossings) : '—',
+        cls: s.zone_crossings ? 'warn' : '',
+        d: s.zone_crossings
+          ? '施工顺序在禁止串区区域间移动，仅提示'
+          : '未填禁止串区时为 —' },
+      { k: '生成模式',
+        v: modeLabel(s.mode, (result.meta && result.meta.params || {}).layers),
+        d: s.mode === 'perfect'
+          ? '逐层强制打满；达不到时降至可达到的最大层数'
+          : (s.mode === 'maximize' ? '随机搜索，AP 优先' : '多重启发式模板') },
+      { k: '嵌套层数', v: s.layers ? fmtInt(s.layers) : '—', d: 'field 嵌套的最大层数' },
+      { k: '建场段数', v: s.build_segments ? fmtInt(s.build_segments) : '—',
+        d: '按位置把 field 分成若干段；段内依次建场，段间只走路' },
+      { k: '回头路', v: fmtInt(s.backtrack_links || 0),
+        cls: s.backtrack_links ? 'warn' : 'ok',
+        d: s.backtrack_links ? '同一探员连续 A→B 后 B→A' : '未发现连续反向 link' },
+      { k: '预计 MUs', v: fmtInt(Math.round(area / 1e6 * 2000)),
+        d: '按 2000 人/km² × field 面积估算' },
+    ];
+    pane.innerHTML = `<div class="stat-grid">${cards.map((c) => `
+      <div class="stat ${c.cls || ''}">
+        <div class="k">${esc(c.k)}</div>
+        <div class="v">${c.v}${c.u ? ` <small>${c.u}</small>` : ''}</div>
+        ${c.d ? `<div class="k" style="margin-top:4px">${esc(c.d)}</div>` : ''}
+      </div>`).join('')}</div>`;
+
+    // warnings
+    if (result.warnings && result.warnings.length) {
+      pane.innerHTML += `<h3 class="block">提醒</h3><ul class="warnings">${result.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>`;
+    }
+
+    // violations
+    const bad = (result.links || []).filter((l) => l.violation);
+    if (bad.length) {
+      pane.innerHTML += `<h3 class="block">Field 内超长 link（${bad.length}）</h3>
+        <table class="grid"><thead><tr><th>顺序</th><th>link</th><th>长度</th><th>被此面覆盖</th></tr></thead><tbody>
+        ${bad.map((l) => `<tr class="violation"><td>#${l.order + 1}</td>
+          <td>${l.o} → ${l.d}</td><td>${fmtMeters(l.length_m)}</td>
+          <td>${(l.covered_by || []).map((f) => 'face ' + f).join(', ') || '-'}</td></tr>`).join('')}
+        </tbody></table>`;
+    } else {
+      pane.innerHTML += `<p class="muted small" style="margin-top:12px">✔ 没有 link 违反「Field 下 Link 上限」（${fmtMeters(result.meta.params.under_field_limit || 0)}；0 = 未检测）。</p>`;
+    }
+
+    // key summary
+    pane.innerHTML += `<h3 class="block">按 portal 的 key 需求（缺口）</h3>`;
+    const need = result.key_prep.filter((k) => k.remaining > 0)
+      .sort((a, b) => b.remaining - a.remaining);
+    if (!need.length) {
+      pane.innerHTML += `<p class="muted small">现有 key 已足够，无需额外准备。</p>`;
+    } else {
+      pane.innerHTML += `<table class="grid"><thead><tr><th>portal</th><th>需要</th><th>现有</th><th>待准备</th></tr></thead><tbody>
+        ${need.map((k) => `<tr><td>${esc(k.name)}</td><td>${fmtInt(k.needed)}</td><td>${fmtInt(k.have)}</td><td style="color:#ffb84d">${fmtInt(k.remaining)}</td></tr>`).join('')}
+      </tbody></table>`;
+    }
+  }
+
+  // ------------------------------------------------------------------ render: route
+  function renderRoute(result) {
+    const pane = $('#tab-route');
+    const byAgent = new Map();
+    result.assignments.forEach((a) => {
+      if (!byAgent.has(a.agent)) byAgent.set(a.agent, []);
+      byAgent.get(a.agent).push(a);
+    });
+    const agents = Array.from(byAgent.keys()).sort((a, b) => a - b);
+    if (!agents.length) {
+      pane.innerHTML = '<p class="muted pad">没有探员分配。</p>';
+      return;
+    }
+    if (!byAgent.has(state.activeAgent)) state.activeAgent = agents[0];
+    const list = byAgent.get(state.activeAgent) || [];
+    const nameOf = (i) => (result.portals[i] && result.portals[i].name) || ('#' + i);
+    pane.innerHTML = `
+      <div class="agent-pick">${agents.map((a) => `<button data-agent="${a}" class="${a === state.activeAgent ? 'active' : ''}">探员 ${a + 1}（${byAgent.get(a).length} link）</button>`).join('')}</div>
+      <ol class="route">${list.map((a) => `
+        <li>
+          <span class="n">#${a.order + 1}</span>
+          <span class="paths">${esc(nameOf(a.o))} <span class="arrow">→</span> ${esc(nameOf(a.d))}
+            <span class="muted"> · ${fmtMeters(result.links[a.order] ? result.links[a.order].length_m : 0)}</span>
+            ${a.walk_m ? `<span class="walk"> · 步行 ${fmtMeters(a.walk_m)}</span>` : ''}
+          </span>
+          <span class="meta">出发 ${fmtClock(a.arrive)}<br>完成 ${fmtClock(a.depart)}</span>
+        </li>`).join('')}</ol>
+      <p class="muted small">时间相对计划开始；步行距离 = 从上一个 link 终点走到本 link 起点。</p>`;
+    $$('[data-agent]', pane).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.activeAgent = Number(btn.dataset.agent);
+        renderRoute(result);
+      });
+    });
+  }
+
+  // ------------------------------------------------------------------ render: keys
+  function renderKeys(result) {
+    const pane = $('#tab-keys');
+    const nameOf = (i) => (result.portals[i] && result.portals[i].name) || ('#' + i);
+    const chips = (ids, cls) => ids.length
+      ? `<div class="chips">${ids.map((i) => `<span class="chip ${cls}">${esc(nameOf(i))}</span>`).join('')}</div>`
+      : '<p class="muted small">无</p>';
+    let html = `
+      <h3 class="block" style="margin-top:0">起点 portal（先出 link）</h3>
+      ${chips(result.ownership.outgoing, 'out')}
+      <h3 class="block">被连接 portal（先被 link 连接）</h3>
+      ${chips(result.ownership.incoming, 'in')}
+      <h3 class="block">key 准备（按 portal）</h3>
+      <table class="grid"><thead><tr><th>portal</th><th>需要</th><th>现有</th><th>待准备</th></tr></thead><tbody>
+      ${result.key_prep.map((k) => `<tr>
+        <td>${esc(k.name)}</td><td>${fmtInt(k.needed)}</td><td>${fmtInt(k.have)}</td>
+        <td style="color:${k.remaining ? '#ffb84d' : '#8b93b0'}">${fmtInt(k.remaining)}</td></tr>`).join('')}
+      </tbody></table>
+      <h3 class="block">各探员负责携带的 key</h3>`;
+    if (!result.agent_keys.length) html += '<p class="muted small">无</p>';
+    result.agent_keys.forEach((items, idx) => {
+      html += `<p class="small" style="margin:8px 0 4px;color:#c9d0e8">探员 ${idx + 1}</p>`;
+      if (!items.length) {
+        html += '<p class="muted small">无</p>';
+      } else {
+        html += `<div class="chips">${items.map((it) => `<span class="chip key">${esc(it.name)} ×${it.needed}</span>`).join('')}</div>`;
+      }
+    });
+    pane.innerHTML = html;
+  }
+
+  // ------------------------------------------------------------------ render: files / json
+  async function refreshFiles() {
+    const pane = $('#tab-files');
+    if (!state.jobId) {
+      pane.innerHTML = '<p class="muted pad">还没有输出文件。</p>';
+      return;
+    }
+    try {
+      const data = await api('/api/jobs/' + encodeURIComponent(state.jobId) + '/files');
+      state.files = data.files || [];
+    } catch (err) {
+      state.files = [];
+    }
+    if (!state.files.length) {
+      pane.innerHTML = `<p class="muted pad">没有生成文件。可在参数中勾选「生成 TXT / CSV」「生成 PNG 地图」「生成分帧图」。</p>
+        <p><a class="link-btn" href="/api/jobs/${encodeURIComponent(state.jobId)}/result" download="maxfield-plan.json">下载计划 JSON</a></p>`;
+      return;
+    }
+    pane.innerHTML = `<ul class="file-list">${state.files.map((f) => `
+      <li><a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.name)}</a>
+        <span class="size">${fmtSize(f.size)}</span></li>`).join('')}</ul>
+      <p class="muted small" style="margin-top:10px">文件保存在服务器任务目录中，可直接下载。</p>`;
+  }
+
+  function renderJson(result) {
+    const pane = $('#tab-json');
+    const text = JSON.stringify(result, null, 2);
+    pane.innerHTML = `<div class="json-bar">
+        <button type="button" class="copy-btn" id="copy-json">复制</button>
+        <button type="button" class="copy-btn" id="export-json">导出 JSON</button>
+        <button type="button" class="copy-btn" id="import-json">导入 JSON</button>
+        <input type="file" id="json-file" accept="application/json,.json" hidden>
+      </div>
+      <pre class="json">${esc(text)}</pre>`;
+    $('#copy-json').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        $('#copy-json').textContent = '已复制';
+        setTimeout(() => { $('#copy-json').textContent = '复制'; }, 1500);
+      } catch (e) {
+        showError('复制失败：' + e.message);
+      }
+    });
+    $('#export-json').addEventListener('click', () => {
+      const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'maxfield-plan-' + (result.meta.started_at || 'plan') + '.json';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    });
+    $('#import-json').addEventListener('click', () => $('#json-file').click());
+    $('#json-file').addEventListener('change', async (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      try {
+        const textIn = await file.text();
+        const data = JSON.parse(textIn);
+        loadImportedResult(data);
+      } catch (err) {
+        showError('导入 JSON 失败：' + err.message);
+      }
+    });
+  }
+
+  async function loadImportedResult(result) {
+    if (!result || !Array.isArray(result.portals) || !result.stats) {
+      showError('导入失败：不是本工具导出的任务 JSON（缺少 portals / stats）。');
+      return;
+    }
+    state.result = result;
+    state.job = null;
+    state.jobId = null;
+    stopPolling();
+    map.setData(result.portals, Object.assign({}, result, { fields: result.fields || [] }));
+    map.fit();
+    updateEmptyHint();
+    renderStats(result);
+    renderDebug(null);
+    renderRoute(result);
+    renderKeys(result);
+    renderJson(result);
+    $('#progress-wrap').hidden = false;
+    $('#progress-fill').style.width = '100%';
+    $('#progress-pct').textContent = '100%';
+    $('#progress-msg').textContent = '已导入';
+    setRunning(false);
+    hideError();
+    showNotice('已导入 JSON：仅在本页展示，未写入服务器。');
+  }
+
+  // ------------------------------------------------------------------ render: debug
+  function renderDebug(job) {
+    const pane = $('#tab-debug');
+    if (!pane) return;
+    const logLines = (job && Array.isArray(job.log)) ? job.log : [];
+    const running = job && (job.state === 'running' || job.state === 'queued');
+    if (running) {
+      pane.innerHTML = `<h3 class="block">后端输出</h3>
+        <p class="muted small">计算中，标准输出 / 错误会实时打印在这里（${logLines.length} 行）。</p>
+        <pre class="debug-log">${esc(logLines.join('\n') || '（等待后端输出…）')}</pre>`;
+      return;
+    }
+    if (!logLines.length) {
+      const err = (job && job.state === 'failed' && job.error)
+        ? '任务失败：' + job.error : '本次任务没有额外的后端输出。';
+      pane.innerHTML = `<p class="muted pad">${esc(err)}</p>`;
+      return;
+    }
+    pane.innerHTML = `<h3 class="block">后端输出（stdout / stderr · 共 ${logLines.length} 行）</h3>
+      <pre class="debug-log">${esc(logLines.join('\n'))}</pre>`;
+  }
+
+  // ------------------------------------------------------------------ history
+  async function refreshHistory() {
+    const ul = $('#history');
+    let data;
+    try {
+      data = await api('/api/jobs?limit=12');
+    } catch (err) {
+      return;
+    }
+    const jobs = data.jobs || [];
+    if (!jobs.length) {
+      ul.innerHTML = '<li class="muted">暂无任务</li>';
+      return;
+    }
+    ul.innerHTML = jobs.map((job) => {
+      const st = job.state;
+      const label = st === 'done' ? '✔ 完成' : st === 'failed' ? '✖ 失败'
+        : st === 'canceled' ? '◼ 已取消' : st === 'running' ? '⏳ 计算中' : '… 排队';
+      const s = job.stats || {};
+      const line2 = s.ap ? `${fmtInt(s.ap)} AP · ${fmtInt(s.num_links)} link · ${fmtInt(s.num_fields)} field` : '';
+      return `<li data-job="${esc(job.id)}" data-state="${esc(st)}">
+        <div class="meta"><span>${esc(label)} · ${esc(job.id)}</span>
+          <span class="meta-right"><span>${esc(fmtTime(job.created_at))}</span>
+            <button type="button" class="job-trash" data-del="${esc(job.id)}" title="删除任务">🗑</button>
+          </span>
+        </div>
+        ${line2 ? `<div class="line2">${line2}</div>` : ''}
+      </li>`;
+    }).join('');
+    $$('#history li[data-job]').forEach((li) => {
+      li.addEventListener('click', () => loadJob(li.dataset.job));
+      const del = li.querySelector('.job-trash');
+      if (del) {
+        del.addEventListener('click', async (ev) => {
+          ev.stopPropagation();
+          const jobId = del.getAttribute('data-del');
+          try {
+            await api('/api/jobs/' + encodeURIComponent(jobId), { method: 'DELETE' });
+          } catch (err) {
+            showError('删除任务失败：' + err.message);
+            return;
+          }
+          if (state.jobId === jobId) {
+            state.jobId = null;
+            state.job = null;
+            resetTaskView(state.portals);
+          }
+          refreshHistory();
+        });
+      }
+    });
+  }
+
+  async function loadLatest() {
+    try {
+      const data = await api('/api/jobs?limit=20');
+      const jobs = data.jobs || [];
+      if (!jobs.length) return;
+      const latest = jobs[0];
+      // 最近的任务可能还在跑：先接上它（显示进度并轮询），否则刷新后
+      // 既看不到进度，跑完了也不会自动出现结果。
+      if (latest.state === 'running' || latest.state === 'queued') {
+        attachJob(latest);
+      } else if (latest.state === 'done') {
+        await loadJob(latest.id);
+      } else {
+        // 最近任务是失败/取消：也要把错误与后端日志带出来，方便排查。
+        await loadJob(latest.id);
+      }
+    } catch (err) { /* 没有历史任务就算了 */ }
+  }
+
+  async function loadJob(jobId) {
+    try {
+      const job = await api('/api/jobs/' + encodeURIComponent(jobId) + '?log=1');
+      if (job.state === 'done') {
+        stopPolling();
+        state.jobId = job.id;
+        state.job = job;
+        localStorage.setItem('maxfield.lastJob', job.id);
+        const result = await api('/api/jobs/' + encodeURIComponent(jobId) + '/result');
+        await loadResult(result);
+        $('#progress-wrap').hidden = false;
+        $('#progress-fill').style.width = '100%';
+        $('#progress-pct').textContent = '100%';
+        $('#progress-msg').textContent = '完成';
+        setRunning(false);
+        hideError();
+        refreshHistory();
+      } else if (job.state === 'running' || job.state === 'queued') {
+        attachJob(job);
+      } else {
+        showError('任务 ' + jobId + ' ' + (job.state === 'canceled' ? '已取消' : '失败') +
+          (job.error ? '：' + job.error : ''));
+        if (job.log && job.log.length) {
+          $('#log-wrap').hidden = false;
+          $('#job-log').textContent = job.log.join('\n');
+          $('#log-count').textContent = `(${job.log.length} 行)`;
+        }
+        state.job = job;
+        state.jobId = job.id;
+        renderDebug(job);
+      }
+    } catch (err) {
+      showError('加载任务失败：' + err.message);
+    }
+  }
+
+  // ------------------------------------------------------------------ misc
+  function setRunning(running) {
+    $('#run-btn').disabled = running;
+    $('#run-btn').textContent = running ? '计算中…' : '开始计算';
+    $('#cancel-btn').hidden = !running;
+    $('#progress-wrap').hidden = !running && !state.result ? true : $('#progress-wrap').hidden;
+    if (!running) {
+      $('#run-btn').disabled = false;
+      $('#cancel-btn').hidden = true;
+    }
+  }
+
+  function showError(msg) {
+    const box = $('#error-box');
+    box.classList.remove('notice');
+    box.hidden = false;
+    box.textContent = String(msg);
+  }
+
+  function showNotice(msg) {
+    const box = $('#error-box');
+    box.classList.add('notice');
+    box.hidden = false;
+    box.textContent = String(msg);
+    clearTimeout(showNotice._t);
+    showNotice._t = setTimeout(() => {
+      box.hidden = true;
+      box.textContent = '';
+      box.classList.remove('notice');
+    }, 9000);
+  }
+
+  function hideError() {
+    const box = $('#error-box');
+    box.hidden = true;
+    box.textContent = '';
+  }
+
+  // ------------------------------------------------------------------ go
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();

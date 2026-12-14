@@ -1,0 +1,13 @@
+# build context excludes
+.venv/
+data/
+examples/
+tests/
+__pycache__/
+*.pyc
+*.pyo
+*.log
+.git/
+.gitignore
+README.upstream.md
+_*.py

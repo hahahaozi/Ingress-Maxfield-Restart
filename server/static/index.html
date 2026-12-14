@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ingress Maxfield · 计划生成器</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpolygon points='32,4 60,32 32,60 4,32' fill='none' stroke='%237c5cff' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23ff6ec7'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css?v=25">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">◆</span>
+    <span>Ingress Maxfield</span>
+    <span class="ver" id="version" title="后端版本"></span>
+  </div>
+  <div class="sub">多面覆盖（Maxfield）计划生成器 · 开源自 <code>tvwenger/maxfield</code></div>
+  <div class="top-actions">
+    <button type="button" id="settings-btn" class="icon-btn" title="设置：大模型接入" aria-label="设置">⚙</button>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- ============================ 左侧：输入 ============================ -->
+  <section class="panel left">
+    <form id="plan-form" autocomplete="off">
+      <div class="field" id="portal-field">
+        <label for="portals">Portal 列表
+          <span class="hint">每一行一个 <code>pll=纬度,经度</code>，可带 <code>keys=数量</code>、<code>sbul</code>；也可以直接上传文件（CSV / TXT）</span>
+        </label>
+        <textarea id="portals" spellcheck="false" wrap="off"
+placeholder="pll=25.0330,121.5654; keys=2; sbul
+pll=25.0478,121.5319
+pll=25.0330,121.5049; keys=1
+pll=24.9936,121.5200"></textarea>
+        <div class="row between">
+          <span id="portal-count" class="badge">0 个 Portal</span>
+          <span class="row gap">
+            <input type="file" id="portal-file" accept=".csv,.txt,text/csv,text/plain" hidden>
+            <button type="button" id="fill-example" class="link-btn">填入示例</button>
+            <button type="button" id="import-btn" class="btn-sm primary-outline"
+              data-tip="支持 name,lat,lon 与 name,Intel URL 的 CSV/TXT；无表头会自动识别；文件不含坐标时会提示原因。">上传文件</button>
+            <button type="button" id="clear-portals" class="btn-sm primary-outline">清空</button>
+          </span>
+        </div>
+        <div id="portal-warnings" class="warnings-box" hidden></div>
+        <div id="perfect-est" class="est" hidden>
+          <span id="est-dot" class="est-dot"></span>
+          <div class="est-lines">
+            <div id="est-reco" class="est-reco"></div>
+            <div id="est-text" class="est-text"></div>
+          </div>
+          <span class="tip" tabindex="0" aria-label="完美多重率说明">!<span class="tip-body">按“最外层三角形”做几何预估：在 Po 的凸包里选三个顶点，使三点所连三角形面积最大；取三角形质心，向三个顶点各作射线，把平面分成三个区域；三个区域里的 Po 数量越均衡（标准差越小），完美多重越容易打满。<br><br>这是开始前的启发式预估，用于快速判断是否值得选「完美多重」，不代表一定能打满；真正层数以计算结果为准。</span></span>
+        </div>
+      </div>
+
+      <div class="assistant">
+        <div class="section-title">AI 参数助手</div>
+        <textarea id="ai-input" rows="2" spellcheck="false"
+placeholder="用一句话描述需求，例如：把嵌套打到完美 5 重，3 个探员一起建，内存紧所以只用 1 个 CPU"></textarea>
+        <div class="ai-row">
+          <div class="ai-hint">
+            <div>自然语言 → 计算参数；</div>
+            <div>点击右上角 ⚙ 可修改接口地址 / Key / 模型。</div>
+          </div>
+          <button type="button" id="ai-btn" class="btn-sm primary-outline">生成参数</button>
+        </div>
+        <div id="ai-explain" class="hint" hidden></div>
+      </div>
+
+      <fieldset class="params">
+        <legend>计算参数</legend>
+        <label class="span2">生成模式<span class="tip" tabindex="0" aria-label="模式说明">!<span class="tip-body">当前定位最大化：经典 Maxfield 随机搜索，AP 优先（默认）。<br><br>多重模式会引导 field 分裂时的“插入 portal”选择：<br>· 单顶点多重：优先在共享顶点附近插入，形成单顶点嵌套；<br>· 双顶点多重：优先在对面边附近插入，形成共享边的嵌套；<br>· 三顶点多重：优先插在面形心附近，三层嵌套更均衡；<br>· 完美 x 重：先搜索能逐层收缩的根三角形，再沿链强制“每层必连通”，保证打满 x 层（3–6），几何不满足时自动降级并提醒。<br><br>多重模式本质上是启发式模板，不保证数学最优；AP 仍会如实统计。</span></span>
+          <select id="mode">
+            <option value="maximize">当前定位最大化</option>
+            <option value="single">单顶点多重</option>
+            <option value="dual">双顶点多重</option>
+            <option value="triple">三顶点多重</option>
+            <option value="perfect">完美多重</option>
+          </select>
+        </label>
+        <label id="layers-wrap" class="span2" hidden>完美层数 x<span class="hint">嵌套层数 3–6</span>
+          <select id="layers">
+            <option value="3">3 重</option>
+            <option value="4">4 重</option>
+            <option value="5" selected>5 重</option>
+            <option value="6">6 重</option>
+          </select>
+        </label>
+        <label class="span2">允许串区<span class="tip" tabindex="0" aria-label="允许串区说明">!<span class="tip-body">可选。每行一个区域：「区域名: portal 名, portal 名 …」。<br><br>作用：优先让同一个 field 的三角形顶点落在同一区域（软偏好，不是硬限制）；跨区 link 会在概况里统计并提醒。<br><br>portal 名要能在左侧列表里找到；同一个 portal 不要分配给两个区域（也不要和「禁止串区」重复）。</span></span>
+          <textarea id="zones" rows="3" spellcheck="false" placeholder="区域A: portal1, portal2&#10;区域B: portal3, portal4&#10;（也可用地图右上角「分区」按钮圈选后加入）"></textarea>
+          <span class="hint">每行：区域名: portal 名, …（优先同区域，允许跨区）</span>
+        </label>
+        <label class="span2">禁止串区<span class="tip" tabindex="0" aria-label="禁止串区说明">!<span class="tip-body">可选。格式同上。<br><br>含义（软约束）：探员的施工顺序应尽量不在这些区域之间来回移动；生成后统计「跨区移动」次数并提醒，不拒绝方案。<br><br>区域名和 portal 不能同时出现在「允许串区」里。</span></span>
+          <textarea id="zones-blocked" rows="2" spellcheck="false" placeholder="区域C: portal5, portal6&#10;区域D: portal7, portal8"></textarea>
+          <span class="hint">每行：区域名: portal 名, …（施工顺序尽量不跨区，仅统计提醒）</span>
+        </label>
+        <label class="span2">指定顶点<span class="tip" tabindex="0" aria-label="指定顶点说明">!<span class="tip-body">可选：按模式填 1–3 个 portal 名（逗号分隔），作为第一个三角形的顶点。<br><br>单顶点多重填 1 个；双顶点多重填 1–2 个；三顶点多重填 1–3 个；最大化/完美模式填 3 个（或留空自动选）。<br><br>不足 3 个时，用离给定顶点最近的 portal 自动补全三角形（取面积最大的一组）。<br><br>完美模式会以这个三角形作为根三角形逐层收缩（几何不满足时会自动降级并提醒）；其他模式则作为第一个三角形。<br><br>名字要能在左侧列表里找到（可简写）；不存在、重复或共线会报错。<br><br>Alt+点击地图上的 portal 可快速填入（再次点击取消，最多 3 个）。</span></span>
+          <input id="start-vertices" type="text" spellcheck="false" placeholder="可选：按模式 1–3 个 portal 名，逗号分隔，例如：冬季花架, 五大连池, 山译阅海苑">
+          <span class="hint">单顶点 1 个 / 双顶点 1–2 / 三顶点 1–3 / 最大化·完美 3 个</span>
+        </label>
+        <label>探员数量
+          <input type="number" id="num_agents" value="1" min="1" max="40" step="1">
+        </label>
+        <label>迭代次数<span class="tip" tabindex="0" aria-label="参数说明">!<span class="tip-body">随机搜索候选 field 方案的轮数，每轮尝试一组三角形组合。越大越可能拿到更好的 field / 更高 AP，但耗时近似线性增长。<br><br>建议：小区域 300–1000；想多冲 field 2000–5000；42 个 portal 这种规模 1000 起步。同一列表多跑几次也可能拿到更好的方案。</span></span>
+          <input type="number" id="num_field_iterations" value="1000" min="1" max="100000" step="1">
+        </label>
+        <label class="span2">并行 CPU<span class="tip" tabindex="0" aria-label="参数说明">!<span class="tip-body">建议不超过物理核数，但不是越多越好，因为每个进程都有独立的 numpy/ortools 内存（几十~上百 MB，大列表更高）。<br><br>建议：4 核填 3、6 核填 5、8 核填 7；内存紧张就降到 1。上限 32。</span></span>
+          <input type="number" id="num_cpus" value="1" min="1" max="32" step="1">
+        </label>
+        <label>路径搜索解数<span class="tip" tabindex="0" aria-label="参数说明">!<span class="tip-body">在多探员时生效（OR-Tools 的优化解上限）。单探员直接生成一条路线，改它基本没影响。<br><br>想省时间 100–300，追求更优 2000–5000。</span></span>
+          <input type="number" id="max_route_solutions" value="1000" min="1" max="100000" step="1">
+        </label>
+        <label>路径时限（秒）<span class="tip" tabindex="0" aria-label="参数说明">!<span class="tip-body">在多探员时生效，是路径搜索的时间上限。小范围 10–30 s 够用，大范围/多探员可 120–300 s。与解数谁先到谁停。</span></span>
+          <input type="number" id="max_route_runtime" value="60" min="1" max="3600" step="1">
+        </label>
+        <label class="span2">Field 下 Link 上限
+          <span class="inline-row">
+            <select id="under_field_preset" title="在已完成的 Field 内部连接两个 portal 时，link 长度限制">
+              <option value="2000">2 km（2024 年 1 月后的现行规则）</option>
+              <option value="500">500 m（2022 年 4 月起的旧规则）</option>
+              <option value="0">关闭</option>
+              <option value="custom">自定义</option>
+            </select>
+            <span class="row-inline">
+              <input type="number" id="under_field_limit" value="2000" min="0" max="100000" step="1" title="自定义上限（米）">
+              <span class="unit">m</span>
+            </span>
+          </span>
+          <span class="hint">超过该长度的 Field 内 link 不会标记为违规；按你所在版本的游戏规则选择</span>
+        </label>
+        <div class="check-grid">
+          <label class="check"><input type="checkbox" id="output_csv" checked> 生成 TXT / CSV</label>
+          <label class="check path-first"><input type="checkbox" id="path_first" checked><span>路径优先<span class="check-hint">（少走回头路，AP 次之）</span></span></label>
+          <label class="check"><input type="checkbox" id="images"> 生成 PNG 地图</label>
+          <label class="check"><input type="checkbox" id="step_plots"> 生成分帧图（较慢）</label>
+        </div>
+      </fieldset>
+
+      <div class="actions">
+        <button type="submit" id="run-btn" class="primary">开始计算</button>
+        <button type="button" id="cancel-btn" class="ghost" hidden>取消</button>
+      </div>
+
+      <div id="progress-wrap" class="progress-wrap" hidden>
+        <div class="bar"><span id="progress-fill"></span></div>
+        <div class="row between small">
+          <span id="progress-msg">排队中…</span>
+          <span id="progress-pct">0%</span>
+        </div>
+      </div>
+
+      <div id="error-box" class="error" hidden></div>
+
+      <details id="log-wrap" class="log-wrap" hidden>
+        <summary>运行日志 <span id="log-count"></span></summary>
+        <pre id="job-log"></pre>
+      </details>
+    </form>
+
+    <div class="section-title">最近任务</div>
+    <ul id="history" class="history">
+      <li class="muted">暂无任务</li>
+    </ul>
+  </section>
+
+  <!-- ============================ 右侧：结果 ============================ -->
+  <section class="panel right">
+    <div class="map-wrap">
+      <canvas id="map"></canvas>
+      <div class="map-toolbar">
+        <button type="button" data-map="zoom-in" title="放大">+</button>
+        <button type="button" data-map="zoom-out" title="缩小">−</button>
+        <button type="button" data-map="fit" title="适配全部 portal">适配</button>
+        <span class="sep"></span>
+        <button type="button" data-map="toggle-tiles" id="tiles-toggle" class="active" title="底图开关">底图</button>
+        <select id="basemap" title="底图来源：OSM 官方瓦片没有“开发者权限”可申请，403 多为使用政策（referer/频率）或地区网络限制；失败会自动切换下一个来源">
+          <option value="0">OSM 官方</option>
+          <option value="1">OSM 德国</option>
+          <option value="2">OpenTopoMap</option>
+          <option value="3">Esri 街道</option>
+        </select>        <button type="button" data-map="toggle-fields" class="active">面</button>
+        <button type="button" data-map="toggle-links" class="active">link</button>
+        <button type="button" data-map="toggle-portals" class="active">portal</button>
+        <button type="button" data-map="toggle-layers" title="按 field 嵌套层数着色；点击地图任意位置显示该处层数">层数</button>
+        <span class="sep"></span>
+        <button type="button" id="step-toggle" title="按施工步骤逐步播放（←/→ 切换，空格播放）">步骤</button>
+        <button type="button" id="gif-btn" title="任务完成后可按施工步骤生成 GIF 分帧图，可选帧数/尺寸/速度" disabled>GIF</button>
+                        <button type="button" id="sel-toggle" title="分区：用矩形/多边形/圆形在地图上圈选 portal，加入左侧「区域软约束」的分区">分区</button>
+      </div>
+      <div id="sel-panel" class="sel-panel" hidden>
+        <div class="sel-head">分区 <button type="button" id="sel-close" class="sel-x" title="关闭">×</button></div>
+        <div class="sel-row">
+          <label for="sel-type">形状</label>
+          <select id="sel-type">
+            <option value="rect">矩形</option>
+            <option value="poly">多边形</option>
+            <option value="circle">圆形</option>
+          </select>
+        </div>
+        <div class="sel-row">
+          <label for="sel-zone-name">分区名</label>
+          <input id="sel-zone-name" type="text" maxlength="40" value="分区A" placeholder="如：东校区、海边">
+        </div>
+        <div class="sel-count" id="sel-count">已选 0 个 portal</div>
+        <div class="sel-names" id="sel-names">未选中任何 portal</div>
+        <div class="sel-actions">
+          <button type="button" id="sel-keep" class="ghost">加入分区</button>
+          <button type="button" id="sel-exclude" class="ghost">从分区移除</button>
+          <button type="button" id="sel-invert" class="ghost">反选</button>
+          <button type="button" id="sel-clear" class="ghost">清空</button>
+        </div>
+        <div class="sel-actions">
+          <button type="button" id="sel-undo" class="ghost" title="撤销上一次选区操作（Ctrl+Z）">撤销</button>
+          <button type="button" id="sel-share" class="ghost" title="把选区编码进网址 #sel=，可复制分享/刷新恢复">分享链接</button>
+        </div>
+        <div class="sel-hint" id="sel-hint">画形状圈选 portal 后点「加入分区」，会写入左侧「区域软约束」；一个 Po 只属于一个分区，加入新分区会自动从其他分区移出。</div>
+      </div>
+      <div id="step-bar" class="step-bar" hidden>
+        <button type="button" data-step="prev" title="上一步">◀</button>
+        <button type="button" data-step="play" id="step-play" title="播放/暂停">▶</button>
+        <button type="button" data-step="next" title="下一步">▶|</button>
+        <span id="step-label" class="step-label">0 / 0</span>
+        <select id="step-speed" title="播放速度">
+          <option value="800">慢</option>
+          <option value="400" selected>正常</option>
+          <option value="150">快</option>
+        </select>
+        <button type="button" id="step-exit" title="退出步骤模式">退出</button>
+      </div>
+      <div id="step-info" class="step-info" hidden></div>
+      <div id="map-tooltip" class="map-tooltip" hidden></div>
+      <div id="map-legend" class="map-legend" hidden></div>
+      <div class="scale-bar"><span id="scale-text"></span><i id="scale-line"></i></div>
+      <div id="map-attribution" class="map-attribution"></div>
+    </div>
+
+    <div id="map-empty" class="map-empty">在左侧粘贴 portal 列表，然后点击「开始计算」</div>
+
+    <div class="tabs" role="tablist">
+      <button type="button" data-tab="stats" class="active">概况</button>
+      <button type="button" data-tab="route">任务清单</button>
+      <button type="button" data-tab="keys">钥匙与准备</button>
+      <button type="button" data-tab="files">输出文件</button>
+      <button type="button" data-tab="json">JSON</button>
+      <button type="button" data-tab="debug">调试</button>
+    </div>
+
+    <div id="tab-stats" class="tab-pane active">
+      <p class="muted pad">还没有结果。填写参数并开始计算后，这里会显示 AP、link / field 数量与校验信息。</p>
+    </div>
+    <div id="tab-route" class="tab-pane"></div>
+    <div id="tab-keys" class="tab-pane"></div>
+    <div id="tab-files" class="tab-pane"></div>
+    <div id="tab-json" class="tab-pane"></div>
+    <div id="tab-debug" class="tab-pane"></div>
+  </section>
+</main>
+
+<div id="settings-modal" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-head">
+      <h2 id="settings-title">⚙ 设置 · 大模型接入</h2>
+      <button type="button" id="settings-close" class="icon-btn" title="关闭">✕</button>
+    </div>
+    <p class="muted small">配置后，左栏「AI 参数助手」可把自然语言转成计算参数。支持 OpenAI 兼容接口
+      （<code>POST {base_url}/chat/completions</code>）与 Anthropic 兼容接口（地址以 <code>/anthropic</code>
+      结尾时改用 <code>{base_url}/v1/messages</code>）；保存后立即生效，无需重启服务。</p>
+    <div class="field">
+      <label for="set-base-url">接口地址 <span class="hint">例如 https://api.deepseek.com/v1</span></label>
+      <input type="text" id="set-base-url" placeholder="https://api.openai.com/v1" spellcheck="false">
+    </div>
+    <div class="field">
+      <label for="set-key">API Key <span class="hint" id="set-key-hint">留空表示保留已保存的 Key</span></label>
+      <input type="password" id="set-key" placeholder="sk-..." spellcheck="false" autocomplete="new-password">
+    </div>
+    <div class="row two-col">
+      <div class="field">
+        <label for="set-model">模型 <span class="hint">留空用默认 gpt-4o-mini</span></label>
+        <input type="text" id="set-model" placeholder="gpt-4o-mini" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="set-timeout">超时（秒）</label>
+        <input type="number" id="set-timeout" min="1" max="300" step="1" value="30">
+      </div>
+    </div>
+    <div class="field">
+      <label for="set-theme">主题 <span class="hint">白色 / 黑色 / 跟随系统时间（8–18 白色，18–8 黑色）</span></label>
+      <select id="set-theme">
+        <option value="auto">跟随系统时间</option>
+        <option value="light">白色</option>
+        <option value="dark">黑色</option>
+      </select>
+    </div>
+    <div id="set-status" class="muted small"></div>
+    <div class="modal-actions">
+      <button type="button" id="settings-clear" class="link-btn danger">清除已保存配置</button>
+      <span class="spacer"></span>
+      <button type="button" id="settings-cancel" class="ghost">取消</button>
+      <button type="button" id="settings-save" class="primary">保存</button>
+    </div>
+    <p class="muted small">安全提示：Key 只保存在服务器 <code>data/llm_settings.json</code>（本机文件权限保护），
+      不会返回给浏览器；多人共用服务器时请谨慎。</p>
+  </div>
+</div>
+
+<div id="gif-modal" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="gif-title">
+    <div class="modal-head">
+      <h2 id="gif-title">🎞 生成分帧图（GIF）</h2>
+      <button type="button" id="gif-close" class="icon-btn" title="关闭">✕</button>
+    </div>
+    <p class="muted small">把当前任务按施工步骤逐帧绘制成 GIF（浏览器内生成，不占服务器计算）。
+      任务完成或打开历史任务后，随时可以重新生成，参数可自由调整。</p>
+    <div class="modal-body two-col">
+      <div class="field">
+        <label for="gif-frames">帧数 <span class="hint">10–400，越多越流畅</span></label>
+        <input type="number" id="gif-frames" min="10" max="400" step="10" value="120">
+      </div>
+      <div class="field">
+        <label for="gif-width">画面宽度</label>
+        <select id="gif-width">
+          <option value="360">360 px（小）</option>
+          <option value="480" selected>480 px（推荐）</option>
+          <option value="640">640 px</option>
+          <option value="900">900 px（大）</option>
+        </select>
+      </div>
+    </div>
+    <div class="modal-body two-col">
+      <div class="field">
+        <label for="gif-delay">每帧时长</label>
+        <select id="gif-delay">
+          <option value="200">0.2 秒</option>
+          <option value="300">0.3 秒</option>
+          <option value="400" selected>0.4 秒</option>
+          <option value="600">0.6 秒</option>
+          <option value="800">0.8 秒</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>预计</label>
+        <div id="gif-estimate" class="muted small"></div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <span class="spacer"></span>
+      <button type="button" id="gif-cancel" class="ghost">取消</button>
+      <button type="button" id="gif-go" class="primary">生成并下载</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/app.js?v=51"></script>
+</body>
+</html>

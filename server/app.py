@@ -1,0 +1,501 @@
+#! /usr/bin/env python
+# -*- coding: utf-8 -*-
+"""
+Ingress Maxfield - app.py
+
+FastAPI application: JSON API + static frontend.
+
+Endpoints
+---------
+GET    /                              the web UI
+GET    /api/health                    liveness probe
+GET    /api/config                    defaults and limits (for the UI)
+GET    /api/version                   server / Maxfield versions
+POST   /api/import                    import a CSV portal list
+POST   /api/plan                      create a plan job
+GET    /api/jobs                      recent jobs
+GET    /api/jobs/{job_id}             job status (``?log=1`` for log)
+POST   /api/jobs/{job_id}/cancel      cancel a queued/running job
+DELETE /api/jobs/{job_id}             delete a finished job
+GET    /api/jobs/{job_id}/result      the computed plan (JSON)
+GET    /api/jobs/{job_id}/files       generated files
+GET    /api/jobs/{job_id}/files/{p}   download one generated file
+POST   /api/assistant                 natural language -> parameters
+GET    /api/assistant/config          assistant settings (no API key)
+POST   /api/assistant/config          save assistant settings
+DELETE /api/assistant/config          clear saved assistant settings
+"""
+
+import datetime
+import json
+import mimetypes
+import os
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import csvimport, llm
+from .jobs import JobManager, _write_json_atomic
+from .maxfield.maxfield import (PortalParseError, __version__,
+                                parse_portal_text)
+from .planbuild import (_merge_zones, _parse_start_vertices, _parse_zones)
+
+SERVER_VERSION = '1.6.8'
+
+MAX_PORTALS_TEXT = 200_000
+
+DEFAULT_PARAMS = {
+    'num_agents': 1,
+    'num_field_iterations': 1000,
+    'num_cpus': 1,
+    'max_route_solutions': 1000,
+    'max_route_runtime': 60,
+    'under_field_limit': 2000,
+    'output_csv': True,
+    'images': False,
+    'step_plots': False,
+    'mode': 'maximize',
+    'layers': 5,
+    'build_segments': 10,
+    'path_first': True,
+    'zones_text': '',
+    'zones_blocked_text': '',
+    'start_vertices': '',
+}
+
+PARAM_LIMITS = {
+    'build_segments': (1, 10, 'int'),
+    'num_agents': (1, 40, 'int'),
+    'num_field_iterations': (1, 100_000, 'int'),
+    'num_cpus': (1, 32, 'int'),
+    'max_route_solutions': (1, 100_000, 'int'),
+    'max_route_runtime': (1.0, 3600.0, 'float'),
+    'under_field_limit': (0.0, 100_000.0, 'float'),
+}
+
+# Generation modes. "maximize" is the classical random-search planner;
+# the others bias the recursive field splitter towards single-vertex,
+# dual-vertex, triple-vertex ("centroid") or depth-limited ("perfect")
+# nesting.
+GEN_MODES = ('maximize', 'single', 'dual', 'triple', 'perfect')
+
+UNDER_FIELD_PRESETS = [
+    {'label': '2 km（2024 年 1 月后的规则）', 'value': 2000},
+    {'label': '500 m（2022 年 4 月之前的老规则）', 'value': 500},
+    {'label': '关闭（不限制）', 'value': 0},
+]
+
+
+def _int_param(params, key):
+    value = params.get(key, DEFAULT_PARAMS[key])
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise HTTPException(400, '参数 {0} 必须是数值'.format(key))
+    if float(value) != int(value):
+        raise HTTPException(400, '参数 {0} 必须是数值'.format(key))
+    value = int(value)
+    minimum, maximum, _ = PARAM_LIMITS[key]
+    if not minimum <= value <= maximum:
+        raise HTTPException(
+            400, '参数 {0} 必须在 {1} 到 {2} 之间'.format(
+                key, minimum, maximum))
+    return value
+
+
+def _float_param(params, key):
+    value = params.get(key, DEFAULT_PARAMS[key])
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            raise HTTPException(400, '参数 {0} 必须是数值'.format(key))
+    value = float(value)
+    minimum, maximum, _ = PARAM_LIMITS[key]
+    if not minimum <= value <= maximum:
+        raise HTTPException(
+            400, '参数 {0} 必须在 {1} 到 {2} 之间'.format(key, minimum, maximum))
+    return value
+
+
+def _bool_param(params, key):
+    value = params.get(key, DEFAULT_PARAMS[key])
+    if not isinstance(value, bool):
+        raise HTTPException(400, '参数 {0} 必须是布尔值'.format(key))
+    return value
+
+
+def _mode_param(params):
+    value = params.get('mode', DEFAULT_PARAMS['mode'])
+    if value not in GEN_MODES:
+        raise HTTPException(
+            400, '参数 mode 必须是 {0} 之一'.format(' / '.join(GEN_MODES)))
+    return value
+
+
+def _layers_param(params):
+    value = params.get('layers', DEFAULT_PARAMS['layers'])
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise HTTPException(400, '参数 layers 必须是数值')
+    if float(value) != int(value):
+        raise HTTPException(400, '参数 layers 必须是数值')
+    value = int(value)
+    if not 3 <= value <= 6:
+        raise HTTPException(400, '参数 layers 必须在 3 到 6 之间')
+    return value
+
+
+def _start_vertices_param(params):
+    """Normalise "specify the starting triangle" to a comma string."""
+    value = params.get('start_vertices', DEFAULT_PARAMS['start_vertices'])
+    if value is None:
+        return ''
+    if isinstance(value, (list, tuple)):
+        value = ', '.join(str(item).strip() for item in value if str(item).strip())
+    elif isinstance(value, str):
+        value = value.strip()
+    else:
+        raise HTTPException(
+            400, '参数 start_vertices 必须是 1–3 个 portal 名（字符串或数组）')
+    if len(value) > 300:
+        raise HTTPException(
+            400, '参数 start_vertices 过长（最多 300 字符）')
+    return value
+
+
+def _validate_request(body):
+    if not isinstance(body, dict):
+        raise HTTPException(400, '请求体必须是 JSON 对象')
+    portals_text = body.get('portals')
+    if not isinstance(portals_text, str) or not portals_text.strip():
+        raise HTTPException(400, 'portals 不能为空')
+    if len(portals_text) > MAX_PORTALS_TEXT:
+        raise HTTPException(
+            400, 'portals 文本过长（上限 {0} 字符）'.format(MAX_PORTALS_TEXT))
+    params = body.get('params') or {}
+    if not isinstance(params, dict):
+        raise HTTPException(400, 'params 必须是 JSON 对象')
+    zones_text = str(params.get('zones_text') or '').strip()[:20000]
+    zones_blocked_text = str(
+        params.get('zones_blocked_text') or '').strip()[:20000]
+    start_vertices = _start_vertices_param(params)
+    clean_params = {
+        'num_agents': _int_param(params, 'num_agents'),
+        'num_field_iterations': _int_param(params, 'num_field_iterations'),
+        'num_cpus': _int_param(params, 'num_cpus'),
+        'max_route_solutions': _int_param(params, 'max_route_solutions'),
+        'max_route_runtime': _float_param(params, 'max_route_runtime'),
+        'under_field_limit': _float_param(params, 'under_field_limit'),
+        'output_csv': _bool_param(params, 'output_csv'),
+        'images': _bool_param(params, 'images'),
+        'step_plots': _bool_param(params, 'step_plots'),
+        'mode': _mode_param(params),
+        'layers': _layers_param(params),
+        'build_segments': _int_param(params, 'build_segments'),
+        'path_first': _bool_param(params, 'path_first'),
+        'zones_text': zones_text,
+        'zones_blocked_text': zones_blocked_text,
+        'start_vertices': start_vertices,
+    }
+    try:
+        portals, _warnings = parse_portal_text(portals_text)
+    except PortalParseError as err:
+        raise HTTPException(400, 'portal 解析失败：{0}'.format(err))
+    if len(portals) > 5000:
+        raise HTTPException(400, 'portal 数量过多（上限 5000）')
+    if not 3 <= len(portals) <= 5000:
+        raise HTTPException(
+            400, '至少需要 3 个 portal，当前只解析到 {0} 个'
+            .format(len(portals)))
+    try:
+        zone_of, zones = _parse_zones(zones_text, portals)
+        blocked_of, blocked_zones = _parse_zones(zones_blocked_text, portals)
+        _merge_zones(zone_of, zones, blocked_of, blocked_zones, portals)
+    except ValueError as err:
+        raise HTTPException(400, '区域约束有误：{0}'.format(err))
+    try:
+        _parse_start_vertices(start_vertices, portals,
+                              str(clean_params.get('mode') or 'maximize'))
+    except ValueError as err:
+        raise HTTPException(400, '指定顶点有误：{0}'.format(err))
+    started_at = datetime.datetime.now().astimezone().isoformat(
+        timespec='seconds')
+    return {
+        'portals': portals_text,
+        'params': clean_params,
+        'num_portals': len(portals),
+        'started_at': started_at,
+    }
+
+
+def _assistant_params(params):
+    """
+    Validate the subset of parameters proposed by the LLM assistant.
+
+    Only the keys the model actually returned are kept, already
+    normalised (int/float/bool) and range-checked, so the front end can
+    apply them without re-validating.
+    """
+    if not isinstance(params, dict):
+        raise HTTPException(400, '模型返回的参数格式无效')
+    clean = {}
+    if 'num_agents' in params:
+        clean['num_agents'] = _int_param(params, 'num_agents')
+    if 'num_field_iterations' in params:
+        clean['num_field_iterations'] = _int_param(
+            params, 'num_field_iterations')
+    if 'num_cpus' in params:
+        clean['num_cpus'] = _int_param(params, 'num_cpus')
+    if 'max_route_solutions' in params:
+        clean['max_route_solutions'] = _int_param(
+            params, 'max_route_solutions')
+    if 'max_route_runtime' in params:
+        clean['max_route_runtime'] = _float_param(params, 'max_route_runtime')
+    if 'under_field_limit' in params:
+        clean['under_field_limit'] = _float_param(params, 'under_field_limit')
+    if 'output_csv' in params:
+        clean['output_csv'] = _bool_param(params, 'output_csv')
+    if 'images' in params:
+        clean['images'] = _bool_param(params, 'images')
+    if 'step_plots' in params:
+        clean['step_plots'] = _bool_param(params, 'step_plots')
+    if 'mode' in params:
+        clean['mode'] = _mode_param(params)
+    if 'layers' in params:
+        clean['layers'] = _layers_param(params)
+    if 'zones_text' in params:
+        value = params['zones_text']
+        if not isinstance(value, str):
+            raise HTTPException(400, '参数 zones_text 必须是字符串')
+        clean['zones_text'] = value.strip()[:20000]
+    if 'zones_blocked_text' in params:
+        value = params['zones_blocked_text']
+        if not isinstance(value, str):
+            raise HTTPException(400, '参数 zones_blocked_text 必须是字符串')
+        clean['zones_blocked_text'] = value.strip()[:20000]
+    if 'start_vertices' in params:
+        clean['start_vertices'] = _start_vertices_param(params)
+    return clean
+
+
+def _log_assistant(text, params, explain):
+    """Append one assistant exchange to data/assistant_log.jsonl (best effort)."""
+    path = Path(llm._data_dir()) / 'assistant_log.jsonl'
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size > 1_000_000:
+            os.replace(path, path.with_suffix('.jsonl.old'))
+        record = {
+            'ts': datetime.datetime.now().astimezone().isoformat(
+                timespec='seconds'),
+            'text': str(text)[:2000],
+            'params': params,
+            'explain': str(explain)[:500],
+        }
+        with open(path, 'a', encoding='utf-8') as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + '\n')
+    except OSError:
+        pass
+
+
+def create_app(project_root=None):
+    root = Path(project_root or os.environ.get('MAXFIELD_ROOT') or
+                Path(__file__).resolve().parent.parent).resolve()
+    try:
+        swept = sweep_orphan_workers()
+        if swept:
+            print('[maxfield] swept {0} orphan worker tree(s)'.format(swept))
+    except Exception:
+        pass
+    manager = JobManager(root)
+    if os.environ.get('MAXFIELD_PREWARM', '1') not in ('0', 'false', 'False'):
+        manager.prestart()
+    static_dir = root / 'server' / 'static'
+
+    app = FastAPI(title='Ingress Maxfield', version=SERVER_VERSION)
+    app.state.manager = manager
+    app.state.project_root = root
+
+    @app.on_event('shutdown')
+    def _shutdown_manager():
+        manager.close()
+
+    @app.middleware('http')
+    async def no_cache_frontend(request, call_next):
+        """让前端静态资源每次重新校验，避免用户拿着旧版 JS/CSS。"""
+        response = await call_next(request)
+        if request.url.path.startswith('/static/') or request.url.path == '/':
+            response.headers['Cache-Control'] = 'no-cache, must-revalidate'
+        return response
+
+    @app.get('/api/health')
+    def health():
+        return {'ok': True, 'version': SERVER_VERSION}
+
+    @app.get('/api/version')
+    def version():
+        return {'server': SERVER_VERSION, 'maxfield': __version__}
+
+    @app.get('/api/config')
+    def config():
+        return {
+            'version': SERVER_VERSION,
+            'maxfield_version': __version__,
+            'defaults': dict(DEFAULT_PARAMS),
+            'limits': {key: {'min': value[0], 'max': value[1]}
+                       for key, value in PARAM_LIMITS.items()},
+            'under_field_presets': UNDER_FIELD_PRESETS,
+            'max_portals_text': MAX_PORTALS_TEXT,
+            'max_portals': 5000,
+            'max_jobs': manager.max_workers,
+            'job_timeout': manager.timeout,
+            'assistant': dict(llm.config()),
+        }
+
+    @app.post('/api/import')
+    async def import_csv(file: UploadFile = File(...)):
+        raw = await file.read(csvimport.MAX_CSV_BYTES + 1)
+        if len(raw) > csvimport.MAX_CSV_BYTES:
+            raise HTTPException(413, '文件过大（最大 2 MB）')
+        try:
+            return csvimport.parse_portal_csv(raw, filename=file.filename or '')
+        except ValueError as err:
+            raise HTTPException(422, str(err))
+
+    @app.post('/api/assistant')
+    def assistant(body: dict):
+        """
+        Turn a natural-language request into plan parameters.
+
+        The model only proposes parameters; the user still supplies the
+        portals. Requires MAXFIELD_LLM_* environment variables.
+        """
+        text = str(body.get('text') or '').strip()
+        if not text:
+            raise HTTPException(400, '请输入需求描述')
+        if len(text) > 2000:
+            raise HTTPException(400, '需求描述太长（上限 2000 字）')
+        try:
+            raw_params, explain = llm.extract_params(text)
+        except llm.InvalidParams as err:
+            raise HTTPException(400, str(err))
+        except llm.LLMNotConfigured as err:
+            raise HTTPException(503, str(err))
+        except llm.LLMError as err:
+            raise HTTPException(502, str(err))
+        result = {
+            'params': _assistant_params(raw_params),
+            'explain': explain,
+            'model': llm.config()['model'],
+        }
+        _log_assistant(text, result['params'], explain)
+        return result
+
+    @app.get('/api/assistant/config')
+    def assistant_config():
+        """Current assistant settings; the API key is never echoed back."""
+        return {'ok': True, 'assistant': dict(llm.config())}
+
+    @app.post('/api/assistant/config')
+    def assistant_config_save(body: dict):
+        """Save assistant settings from the gear dialog (server-side store)."""
+        if not isinstance(body, dict):
+            raise HTTPException(400, '请求格式错误')
+        try:
+            llm.save_settings(body)
+        except llm.SettingsError as err:
+            raise HTTPException(400, str(err))
+        return {'ok': True, 'assistant': dict(llm.config())}
+
+    @app.delete('/api/assistant/config')
+    def assistant_config_clear():
+        """Forget saved web settings (environment variables still apply)."""
+        llm.clear_settings()
+        return {'ok': True, 'assistant': dict(llm.config())}
+
+    @app.post('/api/plan')
+    def create_plan(body: dict):
+        request = _validate_request(body)
+        try:
+            job = manager.create(request)
+        except RuntimeError as err:
+            raise HTTPException(429, str(err))
+        return {'job_id': job['id'], 'job': job}
+
+    @app.get('/api/jobs')
+    def list_jobs(limit: int = Query(50, ge=1, le=500)):
+        return {'jobs': manager.list(limit=limit)}
+
+    @app.get('/api/jobs/{job_id}')
+    def get_job(job_id: str, log: Optional[str] = Query(None, alias='log')):
+        include_log = str(log).lower() in ('1', 'true', 'yes')
+        job = manager.get(job_id, include_log=include_log)
+        if job is None:
+            raise HTTPException(404, '任务不存在')
+        return job
+
+    @app.post('/api/jobs/{job_id}/cancel')
+    def cancel_job(job_id: str):
+        snapshot = manager.cancel(job_id)
+        if snapshot is None:
+            raise HTTPException(404, '任务不存在')
+        return snapshot
+
+    @app.delete('/api/jobs/{job_id}')
+    def delete_job(job_id: str):
+        job = manager.get(job_id)
+        if job is None:
+            raise HTTPException(404, '任务不存在')
+        if job['state'] in ('queued', 'running'):
+            raise HTTPException(409, '任务仍在运行，请先取消')
+        deleted = manager.delete(job_id)
+        return {'deleted': bool(deleted)}
+
+    @app.get('/api/jobs/{job_id}/result')
+    def get_result(job_id: str):
+        job = manager.get(job_id)
+        if job is None:
+            raise HTTPException(404, '任务不存在')
+        result = manager.result(job_id)
+        if result is None:
+            return JSONResponse(
+                status_code=404,
+                content={'error': 'not_ready', 'state': job['state']})
+        return result
+
+    @app.get('/api/jobs/{job_id}/files')
+    def get_files(job_id: str):
+        job = manager.get(job_id)
+        if job is None:
+            raise HTTPException(404, '任务不存在')
+        files = manager.files(job_id)
+        if files is None:
+            raise HTTPException(404, '任务不存在')
+        return {'files': files}
+
+    @app.get('/api/jobs/{job_id}/files/{relpath:path}')
+    def get_file(job_id: str, relpath: str):
+        path = manager.file_path(job_id, relpath)
+        if path is None:
+            raise HTTPException(404, '文件不存在')
+        media_type, _ = mimetypes.guess_type(str(path))
+        return FileResponse(str(path),
+                            media_type=media_type or
+                            'application/octet-stream')
+
+    @app.get('/')
+    def index():
+        index_path = static_dir / 'index.html'
+        if not index_path.exists():
+            raise HTTPException(500, 'frontend not installed')
+        return FileResponse(str(index_path), media_type='text/html')
+
+    if static_dir.is_dir():
+        app.mount('/static', StaticFiles(directory=str(static_dir)),
+                  name='static')
+
+    return app
+
+
+app = create_app()

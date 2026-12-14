@@ -1,0 +1,15 @@
+# Ingress Maxfield web service requirements
+# (Python >= 3.10; tested on 3.13 / Windows and planned for 3.12 in Docker)
+
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9
+
+# maxfield core
+numpy>=1.26
+networkx>=3.2
+scipy>=1.11
+ortools>=9.8
+matplotlib>=3.8
+imageio>=2.34
+pillow>=10.0

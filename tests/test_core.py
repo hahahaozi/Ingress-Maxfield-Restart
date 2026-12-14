@@ -1,0 +1,785 @@
+#! /usr/bin/env python
+# -*- coding: utf-8 -*-
+"""
+Offline tests for the Ingress Maxfield web backend.
+
+Run with::
+
+    python -m unittest discover -s tests -v
+
+These tests never touch the network and only need the maxfield core
+dependencies (numpy / networkx / scipy / ortools).
+"""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from server import csvimport, llm  # noqa: E402
+from server.maxfield.maxfield import (  # noqa: E402
+    PortalParseError, parse_portal_text, read_portal_file)
+from server.planbuild import run, _parse_start_vertices  # noqa: E402
+
+EXAMPLE = os.path.join(ROOT, 'examples', 'example_portals.txt')
+
+
+class PlanbuildHelpersTest(unittest.TestCase):
+    def test_portals_text_roundtrip(self):
+        from server.planbuild import _portals_text
+        from server.maxfield.maxfield import parse_portal_text
+        items = [{'name': 'A', 'lat': 25.01, 'lon': 121.52,
+                  'keys': 2, 'sbul': True}]
+        parsed, _ = parse_portal_text(_portals_text(items))
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]['name'], 'A')
+        self.assertAlmostEqual(parsed[0]['lat'], 25.01, places=5)
+        self.assertAlmostEqual(parsed[0]['lon'], 121.52, places=5)
+        self.assertEqual(parsed[0]['keys'], 2)
+        self.assertTrue(parsed[0]['sbul'])
+
+
+class PortalParsingTest(unittest.TestCase):
+
+    def test_intel_url_with_keys_and_sbul(self):
+        text = (
+            'Church; https://www.ingress.com/intel?ll=38.0,-78.4&z=18'
+            '&pll=38.031796,-78.479439; 3; SBUL\n'
+            'Park; https://www.ingress.com/intel?ll=38.0,-78.4&z=18'
+            '&pll=38.031745,-78.478592; SBUL; 2\n'
+        )
+        portals, warnings = parse_portal_text(text)
+        self.assertEqual(len(portals), 2)
+        self.assertEqual(warnings, [])
+        self.assertAlmostEqual(portals[0]['lat'], 38.031796, places=6)
+        self.assertAlmostEqual(portals[0]['lon'], -78.479439, places=6)
+        self.assertEqual(portals[0]['keys'], 3)
+        self.assertTrue(portals[0]['sbul'])
+        self.assertEqual(portals[1]['keys'], 2)
+        self.assertTrue(portals[1]['sbul'])
+
+    def test_bare_pll_and_bare_coordinates(self):
+        text = 'pll=38.031796,-78.479439\n38.031745,-78.478592\n'
+        portals, _ = parse_portal_text(text)
+        self.assertEqual(len(portals), 2)
+        self.assertEqual(portals[1]['keys'], 0)
+
+    def test_comments_and_duplicates(self):
+        text = (
+            '# comment line\n'
+            '\n'
+            'pll=38.03,-78.47  # inline comment\n'
+            'pll=38.03,-78.47\n'
+        )
+        portals, warnings = parse_portal_text(text)
+        self.assertEqual(len(portals), 1)
+        self.assertTrue(any('duplicate' in w for w in warnings))
+
+    def test_single_portal_parses_but_api_requires_three(self):
+        # The parser itself accepts one portal; the >=3 rule lives in
+        # the HTTP API layer (server/app.py).
+        portals, _ = parse_portal_text('pll=38.03,-78.47\n')
+        self.assertEqual(len(portals), 1)
+
+    def test_unparseable_line_raises(self):
+        with self.assertRaises(PortalParseError):
+            parse_portal_text('garbage without coordinates\npll=1,2\n')
+
+    def test_read_example_file(self):
+        portals = read_portal_file(EXAMPLE)
+        self.assertEqual(len(portals), 18)
+
+
+class CsvImportTest(unittest.TestCase):
+
+    def test_name_lat_lon_header(self):
+        raw = ('\ufeff名称,纬度,经度\n'
+               '甲,38.0315,-78.4773\n'
+               '乙,38.0326,-78.4775\n'
+               '丙,38.0325,-78.4774\n').encode('utf-8')
+        result = csvimport.parse_portal_csv(raw, 'a.csv')
+        self.assertEqual(result['count'], 3)
+        self.assertEqual(result['names'], ['甲', '乙', '丙'])
+        portals, _ = parse_portal_text(result['portals_text'])
+        self.assertEqual(len(portals), 3)
+        self.assertAlmostEqual(portals[0]['lat'], 38.0315, places=6)
+
+    def test_semicolon_and_english_headers(self):
+        raw = ('name;latitude;longitude;keys;sbul\n'
+               'A;38.03;-78.47;2;yes\n'
+               'B;38.04;-78.48;0;\n'
+               'C;38.05;-78.49;1;\n')
+        result = csvimport.parse_portal_csv(raw, 'b.csv')
+        portals, _ = parse_portal_text(result['portals_text'])
+        self.assertEqual([p['keys'] for p in portals], [2, 0, 1])
+        self.assertTrue(portals[0]['sbul'])
+        self.assertFalse(portals[1]['sbul'])
+
+    def test_intel_url_column(self):
+        raw = ('Name,Intel URL\n'
+               'A,https://intel.ingress.com/intel?ll=38,-78&z=18'
+               '&pll=38.0315,-78.4773\n'
+               'B,https://intel.ingress.com/intel?ll=38,-78&z=18'
+               '&pll=38.0326,-78.4775\n'
+               'C,https://intel.ingress.com/intel?ll=38,-78&z=18'
+               '&pll=38.0325,-78.4774\n')
+        result = csvimport.parse_portal_csv(raw, 'c.csv')
+        self.assertEqual(result['count'], 3)
+
+    def test_headerless_rows(self):
+        raw = 'A,38.0315,-78.4773\nB,38.0326,-78.4775\nC,38.0325,-78.4774\n'
+        result = csvimport.parse_portal_csv(raw, 'd.csv')
+        self.assertEqual(result['count'], 3)
+
+    def test_gbk_encoding(self):
+        raw = ('名称,纬度,经度\n甲,38.0315,-78.4773\n'
+               '乙,38.0326,-78.4775\n丙,38.0325,-78.4774\n').encode('gbk')
+        result = csvimport.parse_portal_csv(raw, 'e.csv')
+        self.assertEqual(result['names'], ['甲', '乙', '丙'])
+
+    def test_portal_list_without_coordinates_is_rejected(self):
+        raw = ('#,Guid,,Portal Name,Level,Team,Health\n'
+               '1,abc.16,abc.16,致远楼,5,1,85\n'
+               '2,def.16,def.16,四海广场,4,1,40\n')
+        with self.assertRaises(ValueError) as ctx:
+            csvimport.parse_portal_csv(raw, 'portals-list.csv')
+        self.assertIn('经纬度', str(ctx.exception))
+
+    def test_fewer_than_three_portals_is_rejected(self):
+        raw = 'name,lat,lon\nA,38.03,-78.47\nB,38.04,-78.48\n'
+        with self.assertRaises(ValueError):
+            csvimport.parse_portal_csv(raw, 'f.csv')
+
+
+class PlanBuildTest(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        with open(EXAMPLE, encoding='utf-8') as fin:
+            lines = fin.read().splitlines()
+        cls.text = '\n'.join(lines[:6])
+
+    def test_linear_order_respects_dependencies(self):
+        params = {
+            'num_agents': 1,
+            'num_field_iterations': 10,
+            'num_cpus': 1,
+            'output_csv': False,
+            'images': False,
+            'step_plots': False,
+            'linear_order': True,
+        }
+        result = run(self.text, params)
+        for link in result['links']:
+            for dep in (link.get('depends_links') or []):
+                self.assertLess(int(dep), int(link['order']))
+        self.assertGreaterEqual(result['stats'].get('build_segments', 0), 1)
+
+    def test_small_plan_is_consistent_and_json_safe(self):
+        params = {
+            'num_agents': 2,
+            'num_field_iterations': 20,
+            'num_cpus': 1,
+            'max_route_solutions': 100,
+            'max_route_runtime': 5,
+            'under_field_limit': 2000,
+            'output_csv': False,
+            'images': False,
+            'step_plots': False,
+        }
+        result = run(self.text, params)
+        stats = result['stats']
+        self.assertGreater(stats['num_links'], 0)
+        self.assertGreater(stats['num_fields'], 0)
+        self.assertEqual(stats['ap'],
+                         stats['num_portals'] * 1750 +
+                         stats['num_links'] * 313 +
+                         stats['num_fields'] * 1250)
+        self.assertEqual(stats['num_agents'], 2)
+        self.assertGreaterEqual(stats['max_keys'], 1)
+        # every assignment must reference a real link and a real agent
+        for assignment in result['assignments']:
+            self.assertIn(assignment['agent'], (0, 1))
+            self.assertLess(assignment['order'], stats['num_links'])
+        # no crossing links, by construction
+        self.assertEqual(result['validation']['crossings'], [])
+        # the whole payload must be JSON serialisable
+        json.dumps(result, ensure_ascii=False)
+
+    def test_under_field_limit_is_reported(self):
+        params = {
+            'num_agents': 1,
+            'num_field_iterations': 20,
+            'num_cpus': 1,
+            'max_route_solutions': 50,
+            'max_route_runtime': 5,
+            'under_field_limit': 500,
+            'output_csv': False,
+            'images': False,
+            'step_plots': False,
+        }
+        result = run(self.text, params)
+        validation = result['validation']
+        self.assertEqual(validation['under_field_limit'], 500)
+        for info in validation['links']:
+            expected = (info['under_field'] and
+                        info['length'] > 500)
+            self.assertEqual(info['violation'], expected)
+        for info in result['links']:
+            if info['violation']:
+                self.assertIsNotNone(info['covered_by'])
+
+
+    def test_guid_name_lat_lon_without_header(self):
+        # Layout seen in the wild: "guid, name, lat, lon" with quoted names
+        # and no header row.
+        text = (
+            '6ef16fd8aca73993b8d520a03237866f.16,"海边白帆",36.865243,121.748907\n'
+            '43307570f8263c22bfb3717f5037485a.16,"石雕海螺",36.865553,121.746155\n'
+            '4df3130de4d73af1a6d988de9ce90b1f.16,"文溯桥",36.874447,121.748935\n'
+        )
+        result = csvimport.parse_portal_csv(text, 'portal.txt')
+        self.assertEqual(result['count'], 3)
+        self.assertEqual(result['names'][0], '海边白帆')
+        self.assertIn('海边白帆; 36.865243,121.748907', result['portals_text'])
+
+    def test_portal_statistics_dump_is_rejected(self):
+        # A statistics-only export (no coordinates) must fail with a clear
+        # message instead of inventing lat/lon from level/team/AP columns.
+        text = (
+            '序号,Guid,Portal Name,Level,Team,Health,Res,AP,Dist,Keys\n'
+            '1,6ef16fd8aca73993b8d520a03237866f.16,致远楼,5,1,3,8,1750,25,2\n'
+            '2,43307570f8263c22bfb3717f5037485a.16,四海广场,4,1,3,8,1750,31,2\n'
+            '3,4df3130de4d73af1a6d988de9ce90b1f.16,图书馆,3,1,3,8,1750,44,2\n'
+        )
+        with self.assertRaises(ValueError) as ctx:
+            csvimport.parse_portal_csv(text, 'portals-list.csv')
+        self.assertIn('经纬度', str(ctx.exception))
+
+
+class JobPersistenceTest(unittest.TestCase):
+
+    def test_log_is_restored_after_restart(self):
+        import tempfile
+        from pathlib import Path
+        from server.jobs import JobManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            jobdir = Path(tmp) / 'jobs' / '20260101-000000-abcdef'
+            jobdir.mkdir(parents=True)
+            status = {
+                'id': jobdir.name, 'state': 'done', 'progress': 1.0,
+                'message': 'done',
+                'created_at': 1.0, 'finished_at': 2.0,
+                'stats': {'ap': 1}, 'warnings': [],
+            }
+            (jobdir / 'status.json').write_text(
+                json.dumps(status), encoding='utf-8')
+            (jobdir / 'request.json').write_text(
+                json.dumps({'portals': '', 'params': {}}), encoding='utf-8')
+            (jobdir / 'plan.json').write_text('{}', encoding='utf-8')
+            (jobdir / 'log.txt').write_text(
+                'line one\nline two\n', encoding='utf-8')
+
+            manager = JobManager(ROOT, data_dir=tmp)
+            try:
+                job = manager.get(jobdir.name, include_log=True)
+                self.assertEqual(job['state'], 'done')
+                self.assertEqual(job['log'], ['line one', 'line two'])
+            finally:
+                manager.executor.shutdown(wait=False)
+
+
+class AtomicWriteTest(unittest.TestCase):
+    """status.json writes must survive transient Windows sharing errors."""
+
+    def test_retries_sharing_violations(self):
+        import shutil
+        import tempfile
+        from pathlib import Path
+
+        import server.jobs as jobs
+
+        data = {'state': 'running', 'progress': 0.5}
+        directory = Path(tempfile.mkdtemp(prefix='maxfield-test-'))
+        target = directory / 'status.json'
+        real_replace = jobs.os.replace
+        calls = {'count': 0}
+
+        def flaky_replace(src, dst):
+            calls['count'] += 1
+            if calls['count'] <= 2:
+                raise PermissionError(13, 'sharing violation')
+            return real_replace(src, dst)
+
+        jobs.os.replace = flaky_replace
+        try:
+            jobs._write_json_atomic(target, data)
+            written = json.loads(target.read_text(encoding='utf-8'))
+        finally:
+            jobs.os.replace = real_replace
+            shutil.rmtree(str(directory), True)
+        self.assertEqual(written, data)
+        self.assertGreaterEqual(calls['count'], 3)
+
+
+class StaticEncodingTest(unittest.TestCase):
+    """前端静态文件必须是干净的 UTF-8：防止 PowerShell 对中文文件二次编码。"""
+
+    def test_no_mojibake(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent / 'server' / 'static'
+        bad = []
+        for name in ('index.html', 'app.js', 'style.css'):
+            text = (root / name).read_text(encoding='utf-8')
+            if '\ufffd' in text:
+                bad.append(f'{name}: U+FFFD')
+            for marker in ('锛', '鐨', '璁＄畻', '瀹屾垚', '鉁', '鈼'):
+                if marker in text:
+                    bad.append(f'{name}: {marker}')
+        self.assertEqual(bad, [])
+
+
+class _IsolatedDataDir(unittest.TestCase):
+    """Point ``MAXFIELD_DATA`` at a throwaway directory.
+
+    The LLM settings store lives next to the job data; tests must never
+    read (or write) the real ``data/llm_settings.json`` saved by the
+    person running the server.
+    """
+
+    def _isolate_data_dir(self):
+        self._saved_data = os.environ.get('MAXFIELD_DATA')
+        self._tmp_data = tempfile.mkdtemp(prefix='maxfield-test-')
+        os.environ['MAXFIELD_DATA'] = self._tmp_data
+
+    def _restore_data_dir(self):
+        shutil.rmtree(getattr(self, '_tmp_data', ''), ignore_errors=True)
+        if getattr(self, '_saved_data', None) is None:
+            os.environ.pop('MAXFIELD_DATA', None)
+        else:
+            os.environ['MAXFIELD_DATA'] = self._saved_data
+
+
+class LlmTest(_IsolatedDataDir):
+    """自然语言助手：配置检测、JSON 解析、参数白名单（全部走 mock，不联网）。"""
+
+    def setUp(self):
+        self._isolate_data_dir()
+        self.keys = (llm.ENV_BASE_URL, llm.ENV_API_KEY, llm.ENV_MODEL,
+                     llm.ENV_TIMEOUT)
+        self.backup = {k: os.environ.pop(k, None) for k in self.keys}
+
+    def tearDown(self):
+        for key, value in self.backup.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        self._restore_data_dir()
+
+    def configure(self):
+        os.environ[llm.ENV_BASE_URL] = 'https://example.invalid/v1'
+        os.environ[llm.ENV_API_KEY] = 'test-key'
+        os.environ[llm.ENV_MODEL] = 'test-model'
+
+    def test_not_configured(self):
+        with self.assertRaises(llm.LLMNotConfigured):
+            llm.extract_params('完美 5 重')
+
+    @mock.patch('server.llm._chat')
+    def test_fenced_json_is_parsed(self, chat):
+        self.configure()
+        chat.return_value = (
+            '```json\n'
+            '{"params": {"mode": "perfect", "layers": 5, '
+            '"num_agents": 2, "num_cpus": 1}, "explain": "已设置"}\n'
+            '```')
+        params, explain = llm.extract_params('完美 5 重，2 个探员')
+        self.assertEqual(params, {'mode': 'perfect', 'layers': 5,
+                                  'num_agents': 2, 'num_cpus': 1})
+        self.assertEqual(explain, '已设置')
+
+    @mock.patch('server.llm._chat')
+    def test_rejects_unknown_mode(self, chat):
+        self.configure()
+        chat.return_value = '{"params": {"mode": "turbo"}}'
+        with self.assertRaises(llm.LLMError):
+            llm.extract_params('乱写')
+
+    @mock.patch('server.llm._chat')
+    def test_layers_only_with_perfect(self, chat):
+        self.configure()
+        chat.return_value = '{"params": {"mode": "single", "layers": 5}}'
+        params, _ = llm.extract_params('单顶点多重')
+        self.assertNotIn('layers', params)
+
+    @mock.patch('server.llm._chat')
+    def test_unknown_keys_are_dropped(self, chat):
+        self.configure()
+        chat.return_value = '{"params": {"mode": "dual", "portals": [[1, 2]]}}'
+        params, _ = llm.extract_params('双顶点多重')
+        self.assertEqual(params, {'mode': 'dual'})
+
+    @mock.patch('server.llm._chat')
+    def test_zones_text_passes_through(self, chat):
+        self.configure()
+        chat.return_value = ('{"params": {"zones_text": '
+                             '"东校区: Alpha, Beta"}, "explain": "ok"}')
+        params, _ = llm.extract_params('按区域分组')
+        self.assertEqual(params['zones_text'], '东校区: Alpha, Beta')
+
+
+class AssistantEndpointTest(_IsolatedDataDir):
+    """POST /api/assistant：未配置 503、参数越界 400、正常 200。"""
+
+    def setUp(self):
+        self._isolate_data_dir()
+        self.keys = (llm.ENV_BASE_URL, llm.ENV_API_KEY, llm.ENV_MODEL)
+        self.backup = {k: os.environ.pop(k, None) for k in self.keys}
+
+    def tearDown(self):
+        for key, value in self.backup.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        self._restore_data_dir()
+
+    def configure(self):
+        os.environ[llm.ENV_BASE_URL] = 'https://example.invalid/v1'
+        os.environ[llm.ENV_API_KEY] = 'test-key'
+        os.environ[llm.ENV_MODEL] = 'test-model'
+
+    def test_503_without_config(self):
+        from fastapi.testclient import TestClient
+        from server.app import create_app
+
+        with TestClient(create_app(ROOT)) as client:
+            res = client.post('/api/assistant', json={'text': '你好'})
+        self.assertEqual(res.status_code, 503)
+
+    @mock.patch('server.llm._chat')
+    def test_validated_params_are_returned(self, chat):
+        from fastapi.testclient import TestClient
+        from server.app import create_app
+
+        self.configure()
+        chat.return_value = (
+            '{"params": {"num_agents": 2, "under_field_limit": 500}, '
+            '"explain": "ok"}')
+        with TestClient(create_app(ROOT)) as client:
+            res = client.post('/api/assistant', json={'text': '两个探员'})
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertEqual(body['params'], {'num_agents': 2,
+                                          'under_field_limit': 500})
+        self.assertEqual(body['model'], 'test-model')
+
+    @mock.patch('server.llm._chat')
+    def test_out_of_range_is_rejected(self, chat):
+        from fastapi.testclient import TestClient
+        from server.app import create_app
+
+        self.configure()
+        chat.return_value = '{"params": {"num_cpus": 99}}'
+        with TestClient(create_app(ROOT)) as client:
+            res = client.post('/api/assistant', json={'text': 'CPU 99'})
+        self.assertEqual(res.status_code, 400)
+
+
+class ZoneParseTest(unittest.TestCase):
+    """区域软约束：按已知 portal 名做最长前缀匹配。"""
+
+    PORTALS = [
+        {'i': 0, 'name': 'Alpha'},
+        {'i': 1, 'name': 'Beta'},
+        {'i': 2, 'name': 'Early Hotels: Dining, Dancing, and the Mail'},
+    ]
+
+    def test_basic_mapping(self):
+        from server.planbuild import _parse_zones
+
+        zone_of, zones = _parse_zones('A区: Alpha, Beta', self.PORTALS)
+        self.assertEqual(zone_of, [0, 0, -1])
+        self.assertEqual(zones, [{'name': 'A区', 'count': 2, 'strict': False}])
+
+    def test_names_with_colons_and_commas(self):
+        from server.planbuild import _parse_zones
+
+        zone_of, zones = _parse_zones(
+            'B区: Alpha, Early Hotels: Dining, Dancing, and the Mail',
+            self.PORTALS)
+        self.assertEqual(zone_of, [0, -1, 0])
+        self.assertEqual(zones[0]['count'], 2)
+
+    def test_unknown_and_duplicate_are_rejected(self):
+        from server.planbuild import _parse_zones
+
+        with self.assertRaises(ValueError):
+            _parse_zones('A区: Alpha, 不存在的名字', self.PORTALS)
+        with self.assertRaises(ValueError):
+            _parse_zones('A区: Alpha\nB区: Alpha', self.PORTALS)
+        with self.assertRaises(ValueError):
+            _parse_zones('A区: ', self.PORTALS)
+
+    def test_allow_and_blocked_merge(self):
+        from server.planbuild import _merge_zones, _parse_zones
+
+        allow_of, allow = _parse_zones('A区: Alpha', self.PORTALS)
+        block_of, blocked = _parse_zones('B区: Beta', self.PORTALS)
+        zone_of, zones = _merge_zones(
+            allow_of, allow, block_of, blocked, self.PORTALS)
+        self.assertEqual(zone_of, [0, 1, -1])
+        self.assertEqual(zones[0]['name'], 'A区')
+        self.assertTrue(zones[1].get('strict'))
+        self.assertFalse(zones[0].get('strict'))
+
+    def test_allow_and_blocked_overlap_rejected(self):
+        from server.planbuild import _merge_zones, _parse_zones
+
+        allow_of, allow = _parse_zones('A区: Alpha', self.PORTALS)
+        block_of, blocked = _parse_zones('A区: Beta', self.PORTALS)
+        with self.assertRaises(ValueError):
+            _merge_zones(allow_of, allow, block_of, blocked, self.PORTALS)
+        block_of2, blocked2 = _parse_zones('B区: Alpha', self.PORTALS)
+        with self.assertRaises(ValueError):
+            _merge_zones(allow_of, allow, block_of2, blocked2, self.PORTALS)
+
+
+class StartVerticesParseTest(unittest.TestCase):
+    """指定顶点：名称/前缀解析、共有错误与坐标系校验。"""
+
+    PORTALS = [
+        {'i': 0, 'name': '冬季花架', 'lon': 0.0, 'lat': 0.0},
+        {'i': 1, 'name': '五大连池', 'lon': 1000.0, 'lat': 0.0},
+        {'i': 2, 'name': '山译阅海苑', 'lon': 0.0, 'lat': 1000.0},
+        {'i': 3, 'name': '山译阅海苑·南门', 'lon': 500.0, 'lat': 500.0},
+    ]
+
+    def test_exact_names(self):
+        got = _parse_start_vertices(
+            '冬季花架, 五大连池, 山译阅海苑', self.PORTALS)
+        self.assertEqual(got['triple'], (0, 1, 2))
+        self.assertEqual(got['specified'], [0, 1, 2])
+        self.assertEqual(got['added'], [])
+
+    def test_unique_prefix_is_accepted(self):
+        got = _parse_start_vertices(
+            ['冬季', '五大', '山译阅海苑·南'], self.PORTALS)
+        self.assertEqual(got['triple'], (0, 1, 3))
+
+    def test_ambiguous_prefix_raises(self):
+        with self.assertRaises(ValueError) as ctx:
+            _parse_start_vertices('山译, 五大连池, 冬季花架', self.PORTALS)
+        self.assertIn('多个匹配', str(ctx.exception))
+
+    def test_wrong_count_raises(self):
+        with self.assertRaises(ValueError):
+            _parse_start_vertices('冬季花架, 五大连池', self.PORTALS)
+
+    def test_single_mode_takes_one_and_completes(self):
+        got = _parse_start_vertices('冬季花架', self.PORTALS, 'single')
+        self.assertEqual(got['specified'], [0])
+        self.assertEqual(got['triple'][0], 0)
+        self.assertEqual(len(got['triple']), 3)
+        self.assertEqual(len(got['added']), 2)
+        with self.assertRaises(ValueError):
+            _parse_start_vertices('冬季花架, 五大连池', self.PORTALS, 'single')
+
+    def test_dual_mode_takes_one_or_two(self):
+        one = _parse_start_vertices('冬季花架', self.PORTALS, 'dual')
+        self.assertEqual(len(one['triple']), 3)
+        self.assertEqual(one['triple'][1], 0)
+        two = _parse_start_vertices('冬季花架, 五大连池', self.PORTALS, 'dual')
+        self.assertEqual(two['specified'], [0, 1])
+        self.assertEqual(two['triple'][1:], (0, 1))
+        with self.assertRaises(ValueError):
+            _parse_start_vertices('冬季花架, 五大连池, 山译阅海苑',
+                                  self.PORTALS, 'dual')
+
+    def test_triple_mode_takes_1_to_3(self):
+        got = _parse_start_vertices('冬季花架, 五大连池', self.PORTALS, 'triple')
+        self.assertEqual(len(got['triple']), 3)
+        self.assertEqual(got['specified'], [0, 1])
+        with self.assertRaises(ValueError):
+            _parse_start_vertices('冬季花架', self.PORTALS, 'perfect')
+
+    def test_unknown_name_raises(self):
+        with self.assertRaises(ValueError) as ctx:
+            _parse_start_vertices('不存在, 五大连池, 冬季花架', self.PORTALS)
+        self.assertIn('不是已知 portal 名', str(ctx.exception))
+
+    def test_duplicate_names_raise(self):
+        with self.assertRaises(ValueError) as ctx:
+            _parse_start_vertices('冬季花架, 冬季花架, 五大连池', self.PORTALS)
+        self.assertIn('必须是不同的 portal', str(ctx.exception))
+
+    def test_portal_name_with_comma(self):
+        portals = [
+            {'i': 0, 'name': 'A, B', 'lon': 0.0, 'lat': 0.0},
+            {'i': 1, 'name': '冬季花架', 'lon': 1000.0, 'lat': 0.0},
+            {'i': 2, 'name': '五大连池', 'lon': 0.0, 'lat': 1000.0},
+        ]
+        got = _parse_start_vertices('A, B; 冬季花架, 五大连池', portals)
+        self.assertEqual(got['specified'], [0, 1, 2])
+
+    def test_collinear_vertices_raise(self):
+        portals = [
+            {'i': 0, 'name': 'A', 'lon': 0.0, 'lat': 0.0},
+            {'i': 1, 'name': 'B', 'lon': 100.0, 'lat': 0.0},
+            {'i': 2, 'name': 'C', 'lon': 200.0, 'lat': 0.0},
+        ]
+        with self.assertRaises(ValueError) as ctx:
+            _parse_start_vertices('A, B, C', portals)
+        self.assertIn('共线', str(ctx.exception))
+
+    def test_empty_returns_none(self):
+        self.assertIsNone(_parse_start_vertices('', self.PORTALS))
+        self.assertIsNone(_parse_start_vertices(None, self.PORTALS))
+
+    def test_api_rejects_bad_start_vertices(self):
+        from fastapi.testclient import TestClient
+        from server.app import create_app
+
+        with TestClient(create_app(ROOT)) as client:
+            res = client.post('/api/plan', json={
+                'portals': self._example(),
+                'params': {'start_vertices': '不存在, 五大连池, 冬季花架'},
+            })
+        self.assertEqual(res.status_code, 400, res.text)
+        self.assertIn('指定顶点有误', res.text)
+
+    @staticmethod
+    def _example():
+        try:
+            with open(os.path.join(ROOT, 'examples', 'portal_sample.txt'),
+                      encoding='utf-8') as fh:
+                return fh.read()
+        except OSError:
+            return 'A; pll=38.0,-78.4\nB; pll=38.01,-78.41\nC; pll=38.02,-78.42'
+
+
+class GatesParseTest(unittest.TestCase):
+
+    def _portals(self):
+        with open(EXAMPLE, encoding='utf-8') as handle:
+            text = handle.read()
+        portals, _warnings = parse_portal_text(text)
+        return portals
+
+    def test_unknown_name_raises(self):
+        from server.planbuild import _parse_gates
+        with self.assertRaises(ValueError) as ctx:
+            _parse_gates('不存在的 portal', self._portals())
+        self.assertIn('不是已知 portal 名', str(ctx.exception))
+
+    def test_duplicate_gate_raises(self):
+        from server.planbuild import _parse_gates
+        with self.assertRaises(ValueError) as ctx:
+            _parse_gates('The Kissing Stone, The Kissing Stone',
+                         self._portals())
+        self.assertIn('重复', str(ctx.exception))
+
+    def test_too_many_gates_raises(self):
+        from server.planbuild import _parse_gates
+        with self.assertRaises(ValueError) as ctx:
+            _parse_gates(', '.join(['The Kissing Stone'] * 11),
+                         self._portals())
+        self.assertIn('最多 10 个', str(ctx.exception))
+
+    def test_empty_returns_no_gates(self):
+        from server.planbuild import _parse_gates
+        self.assertEqual(_parse_gates('', self._portals()), [])
+
+
+class JobDaemonTest(unittest.TestCase):
+    """A warm worker daemon is reused by consecutive jobs."""
+
+    PORTALS = (
+        'A; pll=38.02930,-78.47670\n'
+        'B; pll=38.03000,-78.47800\n'
+        'C; pll=38.02850,-78.47900\n'
+        'D; pll=38.02780,-78.47750')
+
+    def test_two_jobs_reuse_one_daemon(self):
+        from server.jobs import JobManager
+
+        tmp = tempfile.mkdtemp(prefix='maxfield-daemon-')
+        self.addCleanup(shutil.rmtree, tmp, True)
+        manager = JobManager(Path(ROOT), data_dir=Path(tmp))
+        self.addCleanup(manager.close)
+        states = []
+        for _ in range(2):
+            created = manager.create({
+                'portals': self.PORTALS,
+                'num_field_iterations': 2,
+                'num_cpus': 1,
+            })
+            deadline = time.time() + 180
+            state = created
+            while time.time() < deadline:
+                state = manager.get(created['id'])
+                if state['state'] in ('done', 'failed', 'canceled'):
+                    break
+                time.sleep(0.2)
+            self.assertEqual(state['state'], 'done',
+                             state.get('error'))
+            states.append(state)
+        self.assertEqual(states[0]['stats']['ap'],
+                         states[1]['stats']['ap'])
+
+
+class JobTimeoutTest(unittest.TestCase):
+    """MAXFIELD_JOB_TIMEOUT: 默认 0=不限制；显式 timeout=0 不被环境覆盖。"""
+
+    def _manager(self, **kw):
+        from server.jobs import JobManager
+        tmp = tempfile.mkdtemp(prefix='mf-timeout-')
+        self.addCleanup(shutil.rmtree, tmp, True)
+        mgr = JobManager(str(ROOT), data_dir=tmp, **kw)
+        self.addCleanup(mgr.close)
+        return mgr
+
+    def test_default_no_limit(self):
+        old = os.environ.pop('MAXFIELD_JOB_TIMEOUT', None)
+        try:
+            self.assertEqual(self._manager().timeout, 0.0)
+        finally:
+            if old is not None:
+                os.environ['MAXFIELD_JOB_TIMEOUT'] = old
+
+    def test_positive_env_value(self):
+        old = os.environ.get('MAXFIELD_JOB_TIMEOUT')
+        os.environ['MAXFIELD_JOB_TIMEOUT'] = '7200'
+        try:
+            self.assertEqual(self._manager().timeout, 7200.0)
+        finally:
+            if old is None:
+                os.environ.pop('MAXFIELD_JOB_TIMEOUT', None)
+            else:
+                os.environ['MAXFIELD_JOB_TIMEOUT'] = old
+
+    def test_explicit_zero_overrides_env(self):
+        old = os.environ.get('MAXFIELD_JOB_TIMEOUT')
+        os.environ['MAXFIELD_JOB_TIMEOUT'] = '7200'
+        try:
+            self.assertEqual(self._manager(timeout=0).timeout, 0.0)
+        finally:
+            if old is None:
+                os.environ.pop('MAXFIELD_JOB_TIMEOUT', None)
+            else:
+                os.environ['MAXFIELD_JOB_TIMEOUT'] = old
+
+if __name__ == '__main__':
+    unittest.main()

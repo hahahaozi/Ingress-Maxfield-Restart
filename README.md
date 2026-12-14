@@ -1,0 +1,581 @@
+# Ingress Maxfield · Web 服务
+
+把 [tvwenger/maxfield](https://github.com/tvwenger/maxfield)（v4.0，GPL-3.0）的核心算法包进一个小型
+Web 服务：一个 FastAPI 后端 + 一个纯原生 JS 前端（无 CDN、无构建步骤），浏览器里粘贴 portal
+列表，点一下就能得到多层面（maxfield）施工计划，并在地图上按建造顺序看 link 与 field。
+
+- 上游算法：随机生成大量 fielding 方案 → 按 AP 最大 / key 最少 / 总施工时间最短挑最优
+- 本仓库另外完成了若干上游 bug 修复、结果 JSON 化、单任务进程隔离、任务历史持久化
+- 自己的前端：Canvas 地图（OSM 底图、离线网格兜底）、任务清单、key 准备表、输出文件下载
+
+> 许可证：GPL-3.0（与上游一致）。上游原始 README 保留在 `README.upstream.md`。
+
+---
+
+## 1. 目录结构
+
+```
+serve.py                 # 入口：python serve.py（uvicorn server.app:app）
+requirements.txt
+Dockerfile               # python:3.12-slim + gifsicle
+docker-compose.yml
+server/
+  app.py                 # FastAPI：JSON API + 静态前端
+  jobs.py                # 文件持久化的任务管理器（子进程隔离、取消、超时）
+  worker.py              # 子进程入口：python -m server.worker <jobdir>
+  planbuild.py           # 调度 maxfield 核心 → 统一 JSON 结果 + 输出文件
+  maxfield/              # 上游算法包（v4.0 + 本仓库修复）
+    maxfield.py          # portal 文件解析、总入口
+    plan.py              # 生成候选方案、选最优、调度路由
+    generator.py         # 随机选择起点/顺序
+    fielder.py           # 逐步建 link/field（启发式）
+    field.py             # 三角形有效性、几何、时间代价
+    reorder.py           # 依赖图重排（让互不依赖的 link 们并行）
+    router.py            # OR-Tools 车辆路由：N 个探员分摊 link
+    results.py           # txt/csv/PNG/GIF 输出
+    validate.py          # 面下方 link 超长、link 交叉检测
+  static/                # index.html / app.js / style.css
+examples/                # 上游示例（Charlottesville, VA 的 18 个 portal）
+tests/test_core.py       # 离线单测（解析、计划、JSON、校验）
+```
+
+---
+
+## 2. 算法逻辑（从 portal 到施工计划）
+
+Maxfield 的目标：**AP 最大、单 portal 需要的 key 最少、总施工时间最短**，且两条铁律：
+
+1. 两点一线，三点闭合三角形（field = 3 条 link 围成的三角形）；
+2. 任意两条 link 不能交叉（共享端点的除外）。
+
+整体是「近似最优」而不是精确最优，因为最优施工顺序是 NP 难问题。流程：
+
+### 2.1 读取 portal 与几何
+
+`server/maxfield/maxfield.py` 解析 portal 文件（`;` 分隔，`名字; intel URL; [keys]; [SBUL]`），
+把经纬度投影成平面米制坐标（gnomonic 投影，`geometry.py`），并算出任意两点的球面距离矩阵。
+link 距离上限 `_LINK_RANGE = 2000m`，link 必须满足「不交叉、不穿过已有 link」。
+
+### 2.2 生成候选方案（Plan）
+
+`plan.py` 的 `Plan.optimize()` 跑 `num_field_iterations` 次随机试验：每次由 `Generator` 随机挑
+起点和 link 顺序，`Fielder` 贪心地向外打 link、闭合 field。每次尝试得到一份完整方案，按
+目标函数打分，保留最优的若干份（`MAX_PLANS = 30`），最后取 AP 最高（同 AP 取 key 更少、时间更短）的那份。
+
+关键目标函数（`plan.py`）：
+
+- `max_keys_needed`：单个 portal 最多要多少 key（越小越好，这是硬性 key 经济）
+- `total_time`：贪心模拟的施工总时间
+- AP = `num_portals*1750 + num_links*313 + num_fields*1250`
+
+### 2.3 依赖重排（reorder.py）
+
+一次贪心生成会得到一个「建链顺序」：每条 link 可能依赖之前某条 link（比如必须等某条 link 先建好
+才能闭合三角形）。`reorder.py` 把顺序重排成有向无环的依赖图：互不依赖的 link 可以「同时」开始建造，
+这是多探员并行施工的基础。重排的代价函数是「步行距离 + 跨禁止串区边界惩罚」，
+所以带区域约束时会优先按区域远近成块施工（见第 15 节）。
+
+### 2.4 探员路由（router.py，OR-Tools）
+
+把每个「切点」（连续多个 link 共用同一个出发点）看成一个节点，用 OR-Tools 车辆路由
+（`RoutingModel`）把节点按依赖顺序分给 N 个探员，最小化：
+
+- 总行走时间（`origins_dists / _WALKSPEED`，`_WALKSPEED = 1 m/s`）
+- 每个节点的切 link 时间（`_LINKTIME = 30s`；`_COMMTIME = 30s` 通讯/准备）
+
+单探员直接走 trivial 顺序，不调 OR-Tools。产出的 `assignments` 是「第几号探员、何时到、何时走、
+抛哪条 link」的完整清单；`key_prep` 计算每个 portal 需要多少 key、手里已有多少、还缺多少；
+`agent_keys` 按探员拆分要携带的 key。
+
+### 2.5 输出（planbuild.py / results.py）
+
+`planbuild.py` 把整个计划整理成一份 JSON（portal 坐标、link 顺序/长度/是否面内超长、field 顶点/面积、
+施工清单、key 准备、ownership、validation 报告），并按参数生成上游的
+`key_preparation.txt/csv`、`agent_assignments.txt/csv`、`agent_N_assignment.txt`、
+`portal_map.png`、`link_map.png`、`frames/` + `plan_movie.gif`（后两者需要 matplotlib/imageio/gifsicle）。
+
+### 2.6 校验（validate.py）
+
+生成后只做**检测、不修改方案**：
+
+- **面下方 link 长度**：一个 portal 已经在某个 field 里面时，从这里抛出的 link 有长度上限；
+  超限的 link 在 JSON 里 `violation=true`，地图上画成红色虚线。
+  历史上这条规则变过：2022-04 起上限 500 m，2024-01-18 起放宽到 2000 m。
+  UI 默认 2000 m，可选 500 m（旧规则）或关闭检测。
+- **link 交叉**：任意两条 link 是否在内部相交（共享端点不算）。
+  生成器会在每个候选方案构建完成后统计交叉；**只要存在一条交叉 link，该方案整体丢弃、
+  重新采样**。原因：maxfield 的经典分解只保证“按顶点集合递归铺场”，深层嵌套时跨兄弟场的
+  “jet” link 可能穿过更深层的 link；而 Ingress 中 link 交叉是硬性非法。因此
+  `stats.crossings` 正常应恒为 0，非 0 说明生成器有回归。
+  这也意味着多层计划的 AP 上限受**平面 link 图**约束（n 个 Po 至多 3n−6 条 link），
+  不能靠无限嵌套刷 AP。
+- **指定顶点与交叉冲突**：指定顶点会作为首个三角形的顶点；如果以这些顶点开场的方案
+  全部会交叉（常见于「指定顶点里有一个远离密集区的 outlier」），则**不再整单失败**——
+  程序会自动改用其它起始三角形，并在结果提醒里写明「指定顶点与 link 不能交叉冲突」。
+  这种情况下指定顶点不会生效；想坚持指定顶点，请换一个更靠近密集区的顶点组合。
+
+> 注意：校验是「事后告警」。如果一条面内 link 超限，路由/建链环节**不会**自动改道去避开它
+> （全局加入这个约束会显著拖慢求解）。如果计划中出现红虚线，可以调小 `num_field_iterations`
+> 多生成几次，或手动调整 portal 列表。想要严格满足，需要把约束加进 `fielder`/`reorder`，
+> 这是后续可扩展点。
+
+---
+
+## 3. 相对上游的修复 / 改进
+
+| 位置 | 问题 | 处理 |
+| --- | --- | --- |
+| `maxfield.py` | portal 解析只认 `&pll=` 形式（裸 `pll=lat,lon`/裸坐标报错）；无注释、重复行、错误行号 | 重写解析，支持裸坐标/Intel URL/注释/`undefined`，统一抛 `PortalParseError` |
+| `plan.py` | 无进度回调；`num_agents<1`/`num_field_iterations<1` 不报错；`multiprocessing` 传闭包，Windows/macOS spawn 平台不可用；全失败方案时静默取到空图 | 进度回调、参数校验、顶层 `_generate_one` 支持 spawn、过滤失败方案并明确报错 |
+| `router.py` | OR-Tools 回调返回 `numpy.float64`，pybind11 转 int64 失败 → `OverflowError`/`SystemError`（多探员必崩） | 回调全部转成 Python `int`，多探员（2/3 实测通过） |
+| `results.py` | 分帧图的 label 用错索引；gifsicle 不存在时崩溃；`matplotlib.image` 在 matplotlib 3.10+ 被删 | label 用 `this_origin`；matplotlib/imageio/pygifsicle 全部可选；`imread` 兼容 |
+| 新增 `planbuild.py` | 计划直接塞进 `json.dump` 会因 numpy 标量失败 | `_jsonable()` 深度转换 + 统一输出文件生成 |
+| 新增 `jobs.py`/`worker.py` | 多任务并发/取消/超时/重启后恢复无人负责 | 子进程隔离、文件持久化、worker 写独立 `worker_status.json` 避免与 manager 抢写 `status.json` |
+| 前端 `app.js` | 刷新页面后 portal 列表恢复了但地图没数据；统计卡片单位/样式丢失 | `restoreForm` 同步 `map.setData`；`renderStats` 改为结构化卡片 |
+
+---
+
+## 4. 本地运行（Windows / Linux / macOS）
+
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+python serve.py               # 默认 0.0.0.0:8000
+```
+
+然后打开 `http://localhost:8000`。也可以直接 `uvicorn server.app:app --port 8000`。
+
+环境变量：
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `HOST` | `0.0.0.0` | 监听地址 |
+| `PORT` | `8000` | 端口 |
+| `MAXFIELD_DATA` | `./data` | 任务与输出文件目录 |
+| `MAXFIELD_MAX_JOBS` | `1` | 同时运行的计算任务数（CPU 密集，建议 ≤ 核数-1） |
+| `MAXFIELD_JOB_TIMEOUT` | `0` | 单任务超时秒数；`0`（默认）表示不限制，需要上限时设为正数（如 7200） |
+
+> Windows 上用老版 Python 时，OR-Tools 可能只支持较新的 CPython；实测 3.13 + ortools 9.15 正常。
+
+## 5. Docker 部署
+
+```bash
+docker compose up -d --build
+# 或
+docker build -t ingress-maxfield .
+docker run -d -p 8000:8000 -v maxfield-data:/app/data ingress-maxfield
+```
+
+`docker-compose.yml` 默认 `MAXFIELD_MAX_JOBS=1`、不限制单任务时长、数据卷持久化。前端没有登录，
+放到公网时请在前面加 Nginx + Basic Auth / Cloudflare Access，或只绑定 127.0.0.1 走 SSH 隧道。
+
+构建镜像时 `.dockerignore` 已排除 `.venv/`、`data/`、`examples/`（示例 GIF 有 20MB，别进镜像）。
+
+---
+
+## 6. HTTP API
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/health` | 存活探针 |
+| GET | `/api/config` | 默认参数、上下限、under-field 预设、版本 |
+| GET | `/api/version` | 服务端 / 算法版本 |
+| POST | `/api/import` | 上传 CSV（multipart，字段 `file`）→ `{portals_text, count, warnings, names}` |
+| POST | `/api/plan` | 创建任务：`{"portals": "...", "params": {...}}` → `{"job_id": "..."}` |
+| GET | `/api/jobs?limit=50` | 最近任务 |
+| GET | `/api/jobs/{id}?log=1` | 任务状态 + 日志 |
+| POST | `/api/jobs/{id}/cancel` | 取消排队/运行中的任务 |
+| DELETE | `/api/jobs/{id}` | 删除已结束任务 |
+| GET | `/api/jobs/{id}/result` | 计划 JSON |
+| GET | `/api/jobs/{id}/files` | 输出文件列表 |
+| GET | `/api/jobs/{id}/files/{name}` | 下载单个文件 |
+| POST | `/api/assistant` | 自然语言 → 计算参数：`{"text": "完美 5 重，3 个探员"}` → `{params, explain, model}`；未配置模型返回 503 |
+| GET | `/api/assistant/config` | 当前大模型配置（不含 Key，只含 `configured` / `has_key` / `source` 等） |
+| POST | `/api/assistant/config` | 保存大模型配置（右上角 ⚙ 设置使用）：`{base_url, api_key, model, timeout}` |
+| DELETE | `/api/assistant/config` | 清除已保存的大模型配置（环境变量仍生效） |
+
+
+请求参数（`params`，全部可选）：
+
+```json
+{
+  "num_agents": 1,               // 探员数量
+  "num_field_iterations": 1000,  // 随机方案数（越大越好，越慢）
+  "num_cpus": 1,                 // 并行进程数（1 = 单进程；填核数可加速）
+  "max_route_solutions": 1000,   // 路由搜索解数
+  "max_route_runtime": 60,       // 路由搜索时限（秒）
+  "under_field_limit": 2000,     // 面下方 link 长度上限（米，0=关闭检测）
+  "mode": "maximize",            // maximize / single / dual / triple / perfect
+  "layers": 5,                   // 仅 perfect 模式：嵌套层数 3–6
+  "zones_text": "",              // 可选「允许串区」：每行「区域名: portal 名, …」（软偏好，允许跨区）
+  "zones_blocked_text": "",      // 可选「禁止串区」：每行「区域名: portal 名, …」（软提醒：施工顺序跨区计数）
+  "start_vertices": "",          // 可选指定顶点：按模式 1–3 个已知 portal 名（单顶点 1 / 双顶点 1–2 / 三顶点 1–3 / 最大化·完美 3）
+    "output_csv": true,            // 生成 txt/csv
+  "images": false,               // 生成 PNG 地图
+  "step_plots": false            // 生成分帧图 + GIF（慢）
+}
+```
+
+portal 文本每行一个，推荐 `pll=纬度,经度`（也支持 `名字; intel URL; keys; SBUL` 的完整格式，
+见 `README.upstream.md`）：
+
+```
+pll=38.031796,-78.479439; keys=3; sbul
+pll=38.031745,-78.478592
+```
+
+### CSV 导入
+
+前端「上传 CSV」按钮（或把文件拖到 portal 输入框）会调用 `POST /api/import`，
+后端把文件规范化成上面的 portal 文本后回填。导入器很宽容：
+
+- 表头不区分大小写，忽略空格/下划线/连字符：`name` / `Portal Name` / `名称`；
+  `lat` / `latitude` / `纬度`；`lon` / `lng` / `long` / `longitude` / `经度`；
+  `coordinates` / `latlon` / `坐标`（单列存 `lat,lon`）；`intel url` / `url` / `link`（含 `pll=...`）；
+  `keys`；`sbul`。
+- 无表头的 `名称,纬度,经度` 三列文件也能识别；更宽的导出（如 `guid,name,lat,lon`，
+  带引号名称、经纬度在任意两列）会按数据自动嗅探；`name; lat,lon; keys` 这种
+  分号格式也支持；分隔符自动判断（逗号/分号/制表符/竖线）；
+  UTF-8（含 BOM）/ GBK / GB18030 自动解码。
+- 注意：`portals-list.csv` 这类**门户统计导出**（列为 `#、Guid、Portal Name、Level、Team、Health、...`）
+  **不含经纬度**，导入会返回 422 并提示原因——这种文件需要先导出带坐标的版本
+  （或补一列 `lat,lon`），否则无法规划。
+- 上限：文件 2 MB、5000 个 portal。
+
+---
+
+## 7. 已知限制
+
+- 没有账号/登录；公网部署请自行加反向代理认证。
+- 一个任务在独立子进程里跑，`MAXFIELD_MAX_JOBS` 默认 1，多人并发时排队。
+- 面内超长 link 只告警不改道（见 2.6）。
+- link 全局距离上限按 2000 m 建模；没有按 portal 等级（L1~L8 的 link range 差异）建模。
+- OSM 底图需要外网；前端内置多个免 key 瓦片源（OSM 官方 / OSM 德国 / OpenTopoMap / Esri 街道），
+  连续失败会自动切换，全部失败才退回离线网格（不影响 link/field 绘制）。
+- `step_plots=true` 很慢（逐帧画图），且依赖 ImageMagick/gifsicle 才会压 GIF；没有也能跑，只是文件大。
+
+## 8. 测试
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+测试里的 HTTP 端点用 Starlette `TestClient`，需要额外装一个仅测试用的依赖：
+
+```bash
+pip install httpx2   # starlette 1.10 的 TestClient 依赖 httpx2
+```
+
+## 9. 致谢与许可
+
+算法与 `server/maxfield/` 来自 [tvwenger/maxfield](https://github.com/tvwenger/maxfield)
+（原作者 T. Wenger，基于 J. Peter Baker 的工作），GPL-3.0-or-later。本仓库对上游的修改同上表。
+
+本仓库以 GNU General Public License v3.0-or-later 发布，见 `LICENSE.md`；
+作为衍生作品，本仓库（含前端与后端）不能改为 MIT 等更宽松的协议。
+
+## 10. 生成模式（单/双/三顶点、完美多重）
+
+左侧「生成模式」下拉在提交计划前选择，默认「当前定位最大化」（与原算法一致）。
+其余模式是对递归分裂（`Field.split`）加**分裂点选择策略**：
+
+| 模式 | 策略 | 效果 |
+| --- | --- | --- |
+| 单顶点多重 | 分裂点从「距三角形一个顶点最近的 3 个内部 portal」中随机选 | 嵌套 field 沿该顶点共享顶点，形成顶点链 |
+| 双顶点多重 | 分裂点从「距对边中点最近的 3 个内部 portal」中随机选 | 子 field 共享一条边，形成边链（双层嵌套） |
+| 三顶点多重 | 分裂点从「距质心最近的 3 个内部 portal」中随机选 | 三层近似同构，嵌套方向居中 |
+| 完美多重 | 先搜索能逐层收缩的根三角形，再沿链强制"每层必连通" | **保证打满** x 层；几何不满足时自动降级 |
+
+> 单/双/三顶点模式取「最近 3 个之一随机」而不是固定取最近的一个：固定选择在高密度
+> Po 群（如 60 个随机点）下会因个别 splitter 收尾冲突触发大量全量重建，实测 dual 模式
+> 超过 60 s 仍未完成（v1.5.0 修复，详见 ROADMAP 目标 13）；随机池保留"靠近目标点切分"
+> 的语义，同时把单轮时间稳定在 0.2–4 s 量级。
+
+**完美多重的保证与降级**（v4.2）：
+
+- 提交「完美多重」时，后端先枚举凸包三元组，用链式规划器（`_deep_chain_plan`）挑一个
+  能连续嵌套 x−1 层的根三角形；找不到 x 重的根就自动试 x−1、x−2 …，直到 3 重；
+- 实际使用比请求低的层数时，结果 `warnings` 会明确写出原因，例如：
+  「因 Po 的数量/位置限制，无法实现完美 6 重；当前为完美 4 重，并按完美 4 重打满」；
+- 连 3 重都做不到时**不计算**，直接返回 400：「当前 Po 群无法实现完美多重（至少 3 重），
+  请选择其他模式。」
+- 层数能否打满取决于几何：同一条链上每层都需要根三角形里还有「更靠内」的 portal 可作
+  分裂点（本质是嵌套三角形逐层收缩，而不要求顶点坐标重合）。
+
+**实测**（20 个 portal，5 次迭代）：完美 3→3（44 field / 105,024 AP）、4→4（56 / 124,093）、
+5→5（65 / 137,221）、6→6（65 / 138,160）；8 个 portal 请求 6 重时自动降级到 4 重并在提醒里说明；
+6 个纯凸包点（无内点）请求任意层数直接报错。其余模式（单/双/三顶点）是启发式模板：
+改变嵌套形状、共享顶点/边、link 顺序与 key 需求，不改变 field/link 最大数量。
+
+**进度与 ETA**：任务运行中「概况」页显示状态、进度、已用时，以及按当前进度线性外推的
+「预计剩余时间」和「预计完成时间（本机时间）」，进度超过 1% 后才估算；进度按阶段映射（解析→场生成→路线→校验），ETA 仅供参考。
+
+API：`params.mode` ∈ `maximize` / `single` / `dual` / `triple` / `perfect`；
+`perfect` 时再加 `params.layers`（3–6）。结果 `stats.mode`、`stats.layers`（实际最大嵌套层数）
+与 `warnings` 回显实际模式、层数和降级原因。
+
+## 11. 路线图
+
+后继开发目标见 [ROADMAP.md](ROADMAP.md)：
+
+- 多重覆盖：单顶点多重、双顶点多重、三顶点多重、完美多重（3–6 重）；
+- 大模型接入：用自然语言描述需求（层数、key 约束、探员数等）生成计划；
+- 分步可视化 + GIF：按施工步骤播放（当前步只高亮 A-B / 当前三角形，未到的不显示），
+  高对比离散配色、无渐变；支持导出按步 GIF。
+
+## 12. 底图与 OSM 403
+
+底图在页面右上角工具栏的「底图」旁边下拉切换，一共四个**免 key** 来源：
+
+| 来源 | 说明 |
+| --- | --- |
+| OSM 官方 | `tile.openstreetmap.org`，默认；只允许交互式显示、禁止批量抓取 |
+| OSM 德国 | `tile.openstreetmap.de`，OSM 德国协会提供的同款底图 |
+| OpenTopoMap | 地形风格，CC-BY-SA |
+| Esri 街道 | World Street Map，非商用可作底图，需署名 |
+
+**OSM 没有“开发者权限”可以申请**。官方瓦片返回 403 的常见原因：
+
+1. 请求缺少/异常的 `Referer`（本程序早期版本显式设置了 `referrerPolicy=no-referrer`，
+   部分网络下会被 OSM 以 403 拒绝——现已去掉该设置）；
+2. 请求频率/并发过高，违反 [OSM 瓦片使用政策](https://operations.osmfoundation.org/policies/tiles/)
+   （只允许交互式地图用途，禁止批量下载/离线切片）；
+3. 所在网络/CDN 被限流或屏蔽（同样表现为 403/超时）。
+
+程序的处理：某源连续失败 3 次会自动切到下一个源并提示；全部失败才退回离线网格。
+如果要在生产环境大规模使用，正确做法是自建瓦片服务（tile server）或使用
+MapTiler / Mapbox / Thunderforest 等商用 key 方案，而不是申请 OSM“开发者权限”。
+
+如需改默认底图：编辑 `server/static/app.js` 里的 `TILE_PROVIDERS` 数组顺序即可
+（第一个为默认），或在页面下拉框选择后会自动记住（localStorage）。
+
+## 13. AI 参数助手（可选）
+
+左侧「AI 参数助手」把一句自然语言需求翻译成计算参数（模式、层数、探员数、CPU 数、迭代次数、
+under-field 上限、输出开关等），**不会生成 portal 坐标**——坐标仍由你自己粘贴/上传，
+避免模型编造位置。
+
+### 配置方式一：页面右上角「⚙ 设置」（推荐）
+
+点击右上角齿轮 → 填接口地址 / API Key / 模型 / 超时 → 保存，**立即生效，无需重启服务**。
+
+- 配置保存在服务端 `data/llm_settings.json`（与任务数据同目录，可用 `MAXFIELD_DATA` 改位置）；
+- Key **只存服务端**：任何接口/页面都不会返回 Key（最多返回 `has_key: true`）；
+- 地址必须是 `http(s)://` 开头，否则返回 400；Key 留空 = 保留已保存的 Key；
+- 「清除已保存配置」会删除该文件，之后回退到环境变量；
+- 与下面的环境变量可共存：**已保存的字段覆盖环境变量，未保存的字段回退环境变量**。
+
+### 配置方式二：环境变量（适合容器 / 无人值守部署）
+
+在启动服务的环境里设置（缺任何一项助手即视为未配置，界面按钮置灰）：
+
+```bash
+export MAXFIELD_LLM_BASE_URL="https://api.deepseek.com/v1"   # 任意 OpenAI 兼容网关
+export MAXFIELD_LLM_API_KEY="sk-..."                          # 只存在服务端，不进前端
+export MAXFIELD_LLM_MODEL="deepseek-chat"                     # 默认 gpt-4o-mini
+export MAXFIELD_LLM_TIMEOUT="30"                              # 可选，秒
+```
+
+- 兼容 OpenAI、DeepSeek、Moonshot、自建网关等 `POST {base}/chat/completions` 接口；
+- 也兼容 **Anthropic Messages 接口**：接口地址以 `/anthropic` 结尾时（如
+  `https://api.deepseek.com/anthropic`），改用 `POST {base}/v1/messages`（`x-api-key` +
+  `anthropic-version`），模型名照填（如 `deepseek-chat`）；
+- 密钥只在服务端使用，前端只拿到 `configured`、模型名与 `has_key`；
+- 未配置时 `POST /api/assistant` 返回 503，前端按钮禁用并提示去右上角 ⚙ 设置；
+- 模型输出要经过白名单校验：未知键丢弃，越界值返回 400，`mode != perfect` 时忽略 `layers`；
+- 相关接口：`GET /api/assistant/config`、`POST /api/assistant/config`、`DELETE /api/assistant/config`。
+
+### 设计取舍
+
+- 只翻译参数，不生成坐标/方案，风险与幻觉面小，且用户随时可手改；
+- 接口无状态，不保存对话；失败原因以中文返回在助手框下方；
+- 模型选择与计费由你配置的供应商负责。
+
+## 14. 高对比配色与分步播放
+
+**离散配色**：地图上的 field / link 不再用渐变，而是按建造顺序分成 10 档，每档一个固定
+高对比颜色（红→黄→绿→青→蓝→紫）。同一个档位颜色一致，打印或色弱场景都能区分；图例
+用同款 10 个色块表示「左早 → 右晚」。
+
+**步骤模式**：点地图工具栏「步骤」（或按 ←/→ 切换、空格播放/暂停）。进入后只显示已经
+完成的 link/field，当前一步的 link 加粗高亮、两端 portal 加白色圆环，并标出执行该步的
+探员（A1/A2…）及从哪个 portal 出发。底部工具条可选播放速度（慢/正常/快）、单步前后和
+退出；每一步的 `A几：起点 → 终点 · 长度` 显示在工具条上方。
+
+**按步 GIF（任务完成后可随时重生成）**：点工具栏「GIF」先弹参数框——帧数（10–400，
+默认 120）、画面宽度（360/480/640/900 px）、每帧时长（0.2–0.8 秒），框内实时显示
+「共 N 步 → 采样 M 帧」。确认后在浏览器里逐帧截图并编码（纯前端，不需要后端/ffmpeg，
+也不会上传任何数据），完成后自动下载 `maxfield_steps_*.gif`。任务完成或打开历史任务后
+都可以重新生成，不会触发重新计算。注意：
+
+- 底图瓦片是跨域图片，画到 canvas 上会让画布永久被污染（读取像素会抛
+  `security error`），因此导出的 GIF 以网格为底、只含几何与标注，不含 OSM 底图；
+- 帧数超过总步数时自动按全部步骤各出一帧，低于总步数时按施工顺序等间隔抽样。
+
+## 15. 区域约束（允许串区 / 禁止串区）
+
+左栏有两个区域输入框，格式都是每行一个区域：`区域名: portal 名1, portal 名2 …`
+（也接受全角冒号/逗号）。两者互相独立，可以只填一个：
+
+- **允许串区**（`zones_text`）：软偏好——同一个 field 的三角形顶点优先落在同一区域；
+  跨区 link 允许存在，只在「概况 → 跨区 link」里单独计数，并在提醒里提示；
+- **禁止串区**（`zones_blocked_text`）：施工顺序的软约束——重排（reorder）会把跨禁止串区
+  边界的移动按 20 km 惩罚计入步行代价，因此默认按区域远近成块施工、尽量一次走完一个区域；
+  若依赖关系/几何限制导致仍有跨区移动，会按探员施工顺序统计次数写进「概况 → 禁止串区移动」
+  卡片并提示「未强制，仅提示」。只统计**禁止串区**区域的跨区移动，允许串区的跨区不在此列。
+
+- portal 名按“已知名称最长前缀”匹配，所以名字里带冒号/逗号（如
+  `Early Hotels: Dining, Dancing, and the Mail`）也不会被拆错；
+- 名字不存在、空区域、同一 portal / 区域名同时出现在两个列表里都会返回 400 并给出中文原因；
+- 区域信息写进结果的 `meta.zones`（禁止串区的区域带 `"strict": true`），
+  `stats.cross_zone_links`（所有区域间 link）与 `stats.zone_crossings`
+  （禁止串区方向的施工顺序移动数）是统计值。
+
+
+## 16. 指定顶点与完美多重率预估
+
+**指定顶点**（左栏「指定顶点」，所有模式生效）：按模式填入 **1–3 个已知 portal 名**（逗号/
+顿号/分号分隔均可，留空 = 自动选）：
+
+- 单顶点多重：恰好 1 个；双顶点多重：1–2 个；三顶点多重：1–3 个；
+- 最大化 / 完美多重：恰好 3 个（或留空自动）。
+
+不足 3 个时，会在「离给定顶点质心最近的 40 个 portal」中按**面积最大**补全出剩余顶点，
+结果提醒里会写明自动补全了哪些 portal。第一个 field 以该三角形为顶点：完美模式作为根
+三角形逐层向内收缩（几何不满足时自动降级并提醒）；其他模式作为第一个 field。
+
+- 名字匹配按“精确名 → 唯一前缀”的顺序；重名时提示「有多个匹配的 portal，请写更完整的
+  名字」，写不对会 400 并说明原因（数量不符合当前模式 / 未知名字 / 顶点重复 / 三点共线）；
+- 完美模式下三个顶点内部没有足够可逐层收缩的 Po 时：能打满的层数少于请求层数，会自动
+  **降级打满**并提醒「指定顶点下最多只能完美 Y 重（请求 X 重），已按 Y 重生成」；连 3 重
+  都不行则直接报错，提示换一组顶点或其他模式；
+- 给定顶点若不在 Po 群外圈（凸包）上，场次链路会以该 field 的外圈顶点替代作为起始种子
+  （保证仍能铺满），提醒里仍记录你指定的顶点；
+- 指定顶点会写进结果的 `meta.start_vertices`，并出现在提醒里；
+- 也可以 **Alt+点击地图上的 portal** 快速填入/取消（最多 3 个，鼠标移到 portal 上会有名称提示）。
+
+**完美多重率预估**（左栏 portal 列表下方的即时提示）：粘贴/导入 Po 后立刻按纯几何启发式
+估算「完美多重打满」的难易度：
+
+1. 在 Po 的凸包里找三点，使三角形面积最大（最外层三角形）；
+2. 取三角形质心，向三个顶点分别作射线，把平面分成三个扇区，统计每个扇区的 Po 数；
+3. 三区 Po 数越均衡（标准差越小），完美多重率越高。
+
+显示示例：`完美多重率预估 83%（高） · 三区 7 / 7 / 4 个 Po · 标准差 1.4`，等级分
+高（≥70%）/中（≥40%）/低三档。它只用于**开始前快速判断**，不参与正式计算；实际结果
+以计划跑完后的「嵌套层数」为准，两者不一致时以实际为准。
+
+## 17. 回头路软校验（路线图目标 5）
+
+**回头路检测**（软提醒）：同一探员连续两条 link 互为反向（A→B 后立即 B→A）时，
+`stats.backtrack_links` 计数，概况卡片「回头路」显示，并在提醒里给出总数，便于人工调整
+施工顺序。它只统计、不阻止生成。
+
+~~出入口软校验~~：已按用户要求移除（v1.6.4），不再有该输入框与统计；以下仅作历史记录。原实现：填写区域出入口的 portal 名（≤10 个，
+逗号/顿号/分号分隔）。区域可以是小区、校区、公园、商业街区等任意范围，
+只描述「从哪进出」，不涉及校区概念。生成后检查每个探员的起点与终点：距最近出入口
+>50 m 的计入 `stats.gate_failures`，概况卡片「出入口提醒」显示，并逐条提醒「探员 N
+的起点/终点 portal「X」距最近出入口「Y」约 M m」。
+
+- 这是**软校验**，不是“必须经过出入口”的硬约束：不会强制路线绕行，也不会改变 AP/施工顺序；
+- 名字要能在左侧 portal 列表里找到（支持唯一前缀），未知名字会 400；出入口 portal 本身
+  不强制进入方案，只在核对起终点时使用；
+- 真正的方向性路线规划（按出入口/区域排行驶顺序）仍未实现，属于后续工作。
+
+**关于 OSRM 路线**：按用户判断删除——逐 link 路网与按探员行程无法完成“跨区域/校门自动取最短路径”的目标，
+相关接口（`/api/routes`、`/api/itinerary`、`/api/jobs/{id}/itinerary`）、前端「路线」「行程」按钮与后端
+`routing.py` 均已移除。回头路仍是纯统计软校验，不依赖 OSRM；出入口功能已删除。
+
+## 18. 地图分区（目标 7）
+
+- 工具栏「分区」→ 侧边面板：选**形状**（矩形 / 多边形 / 圆形），填**分区名**（默认 `分区A`）；
+  - 矩形：按住拖出矩形；**单击**单个 portal 也可选/取消（再点取消）；
+  - 多边形：逐点单击加顶点，**回到起点或双击**闭合；闭合后**双击某条边**插入顶点，
+    **Alt+点击顶点**删除顶点（至少保留 3 个）；
+  - 圆形：按住拖拽，圆心到光标距离为半径；
+  - 选区内以约 **40% 透明度**紫色填充，描边不透明；闭合后拖动白色顶点手柄可**编辑形状**
+    （矩形四角、多边形各顶点、圆的半径点/圆心），**按住选区内部拖动可整体平移**；
+    编辑后计数实时刷新，`撤销`（或 Ctrl+Z）逐步回退；
+- 面板显示已选数量与**命中名单**（最多列出 40 个）。操作按钮：
+  - **加入分区**：把当前选中的 portal 写进左侧「允许串区」的同名分区行
+    （`分区名: 名字, 名字`）；一个 Po 只属于一个分区，加入新分区会自动从其他分区移出；
+  - **从分区移除**：从同名分区行删掉这些 Po，行空则删除；
+  - **反选 / 清空**：只改当前选择，不改分区文本；
+- 写入的「允许串区」是**软约束**：同区域优先、允许跨区，计算后概况里的「跨区 link」
+  卡片会显示跨区数量（区域名重复 / 名字无法识别 / 一个 Po 出现在多个分区时，提交会 400
+  并在提示里说明）；
+- **持久化与分享**：选区几何存进 `localStorage`，也用 `#sel=…` 编码进网址；「分享链接」
+  复制带 `#sel=` 的网址，刷新/发给队友即可恢复选区（分区文本本身在输入框里，不自动分享）；
+- **层数着色开关**：结果页工具栏「层数」→ 按 field 嵌套深度离散配色（1 层蓝、2 层紫、
+  3 层橙…），质心标注层数数字并显示图例；关闭后恢复按建造顺序着色。鼠标悬停 portal 时，
+  提示里还会显示该 portal 的 `field 层数`；
+- 分区只影响本次提交（`zones_text`），不写服务器；与「指定顶点 / CSV 导入 / 示例/清空」互不影响。
+
+## 19. 行程显示、输出与手动修正（目标 8）——已移除
+
+按用户判断（2026-12-11）：OSRM 行程/路网“达不到设想目标”，整体删除。相关接口
+（`/api/routes`、`/api/itinerary`、`/api/jobs/{id}/itinerary`）、前端「路线」「行程」按钮与面板、
+后端 `server/routing.py`、对应测试与文档全部移除；历史任务里旧生成的 `itinerary.*` 文件不再显示/下载。
+施工顺序与 AP 优化不依赖 OSRM。
+
+
+
+## 20. 性能：常驻 worker 池（目标 10）
+
+早期实现里 `plan.optimize` 每轮迭代都把整个 `Plan`（含 networkx 图与各矩阵）腌给子进程，
+多核几乎不加速（1→4 核仅 1.2×）。现在改为两层常驻池：
+
+- **迭代池（`server/iterpool.py`）**：worker 进程常驻，每个 worker 只接收一次 `Plan`，
+  之后只传迭代序号（no.），省掉每轮的大对象序列化；结果经共享队列回收；
+- **守护进程（`server/worker.py --serve`）**：每个任务仍跑在独立 worker 进程里（隔离、
+  崩溃不影响服务），但进程与池跨任务复用，`jobs.py` 把任务目录经 stdin 投递给空闲守护；
+  守护进程启动时打印 `@@READY <池大小>`，池创建失败则打印 `@@READY 0` 并降级为
+  每任务 `mp.Pool`（正确的兜底，不是 panic）；任务结束时打印 `@@DONE`；
+- **预热**：服务启动后在后台线程预热一个守护进程（`MAXFIELD_PREWARM=0` 可关闭），
+  第一个任务不再承担建池开销；
+- **崩溃重建 / 空闲回收**：守护进程死掉 → 当前任务 `failed`，下一个任务自动新建；
+  应用关闭（含 TestClient 退出）时 `JobManager.close()` 杀掉空闲守护，避免进程泄漏；
+- **超时仍生效**：任务超时由 `JobManager` 的计时器 kill 整个守护进程树（`taskkill /T`），
+  语义与旧版一致。
+
+实测（Windows 11、41 portal、20 轮、4 核）：
+
+| 场景 | 耗时 |
+| --- | --- |
+| 旧串行 | 49.0 s |
+| 旧 `mp.Pool(4)` | 40.5 s |
+| 新常驻池（4 worker，含建池） | 10.7 s |
+| 新常驻池（复用，暖） | 7.4 s |
+
+即约 **5–6×** 提升；小任务首跑含建池约 10 s，第二个任务约 4.6 s（4 portal、5 轮）。
+可用 `MAXFIELD_POOL_SIZE` 固定池大小（默认 `os.cpu_count()`）。
+
+
+## 21. 显示与调试（v1.6.1）
+
+- 「任务清单」「钥匙与准备」以及输出文件（`key_preparation.txt/.csv`、`ownership_preparation.txt`、
+  `agent_key_preparation.txt/.csv`、`agent_assignments.txt/.csv`、`agent_N_assignment.txt`）
+  一律显示 **portal 名**，不再显示 portal 编号；
+- 「调试」页签位于 **JSON 右侧**：显示该任务的后端 stdout / stderr（计算中每 1.5 s 实时刷新），
+  不再放在「概况」页末尾；任务失败时也在这里查看完整报错；
+- 迭代**提前收敛**：连续 `max(64, 迭代次数/5)` 轮没有更好的 AP 时自动停止，并在日志里打印
+  `Early stop after N iterations`，避免 1000→2000 轮纯重复；
+- 服务版本 `1.6.1`。
+
+**线性施工顺序**（`linear_order`，默认开）：生成后按 field 质心把场分成最多
+`build_segments`（默认 10，3–20）段，段按最西端起步的最近邻（NN）顺序排成一条线；
+link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序打乱，依赖只影响原优化目标），
+块内用最近邻减少回头路；单 agent 的路线直接按施工顺序走（不再二次重排）。
+概况可查看「建场段数」。v1.6.5 起 70 Po 实测：link 段切换 126→8（共 197 条），
+步行段切换 110→3（共 98 步），步行总里程 21.0→12.5 km，AP 不变。
+
+## 22. 路径优先与交互完善（v1.6.3）
+
+- `path_first`（默认开）：计划选择先最小化单探员步行路径，再最大化 AP；可在左栏取消勾选回到 AP 优先。
+- 层数点选：点「层数」后，在地图上任意位置单击即可显示该点被多少层 field 覆盖。
+- portal 悬停新增 `links in / links out`；- 概况删除「交叉 link / 出入口提醒」卡，新增「预计 MUs」= field 总面积 ÷ 1e6 × 2000（按 2000 人/km² 粗估）。
+- JSON 页签：复制 / 导出 JSON / 导入 JSON（导入仅本页展示）。
+- 设置 → 主题：白色 / 黑色 / 跟随系统时间（8–18 点白，18–8 点黑）。
+- 深链搜索做了进程内缓存；`[plan]` 过程行会出现在「后端输出」里。
