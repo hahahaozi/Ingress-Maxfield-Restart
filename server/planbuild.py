@@ -1424,9 +1424,11 @@ def run(portals_text, params, progress=None, outdir=None,
                 pass
 
     report(0.02, 'parsing portal list')
+    _mode = params.get('mode', 'maximize')
+    _iter_desc = 'n/a (perfect deterministic)' if _mode == 'perfect' else params.get('num_field_iterations', 1000)
     print('[plan] start  params: mode={0} iterations={1} cpus={2} agents={3}'.format(
-        params.get('mode', 'maximize'),
-        params.get('num_field_iterations', 1000),
+        _mode,
+        _iter_desc,
         params.get('num_cpus', 1),
         params.get('num_agents', 1)), flush=True)
     portals, parse_warnings = parse_portal_text(portals_text)

@@ -108,7 +108,7 @@ placeholder="用一句话描述需求，例如：用完美多重模式，3 个�
             <option value="round_robin">轮流协作（一人一步）</option>
           </select>
         </label>
-        <label>迭代次数<span class="tip" tabindex="0" aria-label="参数说明">!<span class="tip-body">随机搜索候选 field 方案的轮数，每轮尝试一组三角形组合。越大越可能拿到更好的 field / 更高 AP，但耗时近似线性增长。<br><br>建议：小区域 300–1000；想多冲 field 2000–5000；42 个 portal 这种规模 1000 起步。同一列表多跑几次也可能拿到更好的方案。</span></span>
+        <label>迭代次数<span class="tip" tabindex="0" aria-label="参数说明">!<span class="tip-body">随机搜索候选 field 方案的轮数，每轮尝试一组三角形组合。越大越可能拿到更好的 field / 更高 AP，但耗时近似线性增长。<br><br>建议：小区域 300–1000；想多冲 field 2000–5000；42 个 portal 这种规模 1000 起步。同一列表多跑几次也可能拿到更好的方案。<br><br>完美多重为确定性划分求解，不使用此项。</span></span>
           <input type="number" id="num_field_iterations" value="1000" min="1" max="100000" step="1">
         </label>
         <label class="span2">并行 CPU<span class="tip" tabindex="0" aria-label="参数说明">!<span class="tip-body">建议不超过物理核数，但不是越多越好，因为每个进程都有独立的 numpy/ortools 内存（几十~上百 MB，大列表更高）。<br><br>建议：4 核填 3、6 核填 5、8 核填 7；内存紧张就降到 1。上限 32。</span></span>
@@ -357,6 +357,6 @@ placeholder="用一句话描述需求，例如：用完美多重模式，3 个�
   </div>
 </div>
 
-<script src="/static/app.js?v=53"></script>
+<script src="/static/app.js?v=54"></script>
 </body>
 </html>

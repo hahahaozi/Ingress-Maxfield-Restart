@@ -2428,8 +2428,17 @@
 
   function syncModeInputs() {
     // 完美多重按目标嵌套层数（3–6）在等价完美划分中择优；其它模式不显示。
+    const mode = $('#mode').value || 'maximize';
     const wrap = $('#layers-wrap');
-    if (wrap) wrap.hidden = ($('#mode').value || 'maximize') !== 'perfect';
+    if (wrap) wrap.hidden = mode !== 'perfect';
+    // 完美多重是确定性划分求解，不跑启发式迭代。
+    const it = $('#num_field_iterations');
+    if (it) {
+      it.disabled = mode === 'perfect';
+      it.title = mode === 'perfect'
+        ? '完美多重为确定性求解，不使用迭代次数'
+        : '';
+    }
   }
 
   function restoreForm() {
