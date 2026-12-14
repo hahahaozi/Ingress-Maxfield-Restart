@@ -184,6 +184,35 @@ class PlanBuildTest(unittest.TestCase):
                 self.assertLess(int(dep), int(link['order']))
         self.assertGreaterEqual(result['stats'].get('build_segments', 0), 1)
 
+    def test_perfect_multi_field_runs(self):
+        params = {
+            'mode': 'perfect',
+            'num_agents': 2,
+            'num_field_iterations': 10,
+            'num_cpus': 1,
+            'output_csv': False,
+            'images': False,
+            'step_plots': False,
+            'perfect_time_limit': 60,
+        }
+        result = run(self.text, params)
+        stats = result['stats']
+        self.assertEqual(stats['mode'], 'perfect')
+        self.assertGreater(stats['num_links'], 0)
+        self.assertGreater(stats['num_fields'], 0)
+        self.assertEqual(stats['crossings'], 0)
+        self.assertGreaterEqual(stats['layers'], 1)
+        # team walk together: assignments round-robin, order strictly increasing
+        self.assertEqual(result['assignments'][0]['agent'], 0)
+        self.assertEqual(result['assignments'][1]['agent'], 1)
+        for i, a in enumerate(result['assignments']):
+            self.assertEqual(int(a['order']), i)
+            self.assertIn('o', a)
+            self.assertIn('d', a)
+        for link in result['links']:
+            for dep in (link.get('depends_links') or []):
+                self.assertLess(int(dep), int(link['order']))
+
     def test_small_plan_is_consistent_and_json_safe(self):
         params = {
             'num_agents': 2,

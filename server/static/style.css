@@ -1452,5 +1452,5 @@ textarea#zones-blocked:focus {
 [data-theme="light"] .itin-tag { color: #9a3412; background: rgba(234, 88, 12, .12); }
 [data-theme="light"] .btn-sm.primary-outline { color: #5b3df5; border-color: rgba(91, 61, 245, .5); }
 [data-theme="light"] .est-reco { color: #1d2232; }
-[data-theme="light"] .agent-pick button.active { color: #ffffff; }
+[data-theme="light"] .agent-pick button.active { color: #4c1d95; border-color: #7c5cff; background: rgba(124, 92, 255, .18); font-weight: 600; }
 [data-theme="light"] .map-toolbar button.active { color: #5b3df5; }

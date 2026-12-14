@@ -48,6 +48,10 @@
     document.documentElement.dataset.theme = resolved;
     syncCanvasTheme();
     try { localStorage.setItem(THEME_KEY, pref || 'auto'); } catch (e) {}
+    // 画布与图例的颜色是从 PALETTE 读取的，切换主题后需要重绘刷新。
+    if (window.app && window.app.map) {
+      try { window.app.map.updateLegend(); window.app.map.draw(); } catch (e) { /* ignore */ }
+    }
   }
   // 点是否在三角形内（含边界）。用于「field 层数」悬停提示。
   const pointInTriangle = (px, py, ax, ay, bx, by, cx, cy) => {
@@ -242,11 +246,11 @@
     light: {
       bg: '#eef1f7',
       grid: 'rgba(60, 72, 110, 0.16)', axis: 'rgba(45, 55, 85, 0.62)',
-      field: ['#e11d48', '#ea580c', '#ca8a04', '#16a34a', '#0891b2',
-        '#2563eb', '#7c3aed', '#db2777', '#dc2626', '#65a30d'],
-      link: ['#f43f5e', '#f97316', '#eab308', '#22c55e', '#06b6d4',
-        '#3b82f6', '#8b5cf6', '#ec4899', '#f59e0b', '#ef4444'],
-      layers: ['#2563eb', '#7c3aed', '#c2410c', '#15803d', '#be123c'],
+      field: ['#ff2d6f', '#ff8a00', '#f2b800', '#16c96a', '#00b8e6',
+        '#3d6bff', '#9b4dff', '#f03fd0', '#ff5a5a', '#7ad31a'],
+      link: ['#ff4d7d', '#ff9a2e', '#ffcf33', '#3ee08a', '#22cff2',
+        '#5b8cff', '#b07bff', '#ff6fe0', '#ff7a45', '#a3e635'],
+      layers: ['#2f6bff', '#a855f7', '#ff8a1e', '#17c964', '#ff4d8d'],
       portalOut: '#be185d', portalOutHalo: 'rgba(190, 24, 93, 0.45)',
       portal: '#0e7490', portalHalo: 'rgba(14, 116, 144, 0.4)',
       portalEdge: 'rgba(15, 23, 42, 0.45)', portalEdgeHover: '#0f172a',
@@ -2415,9 +2419,9 @@
   }
 
   function syncModeInputs() {
-    const mode = $('#mode') ? $('#mode').value : 'maximize';
+    // 完美多重已改为按参考实现的完美划分算法（不再有 3–6 层选项）。
     const wrap = $('#layers-wrap');
-    if (wrap) wrap.hidden = mode !== 'perfect';
+    if (wrap) wrap.hidden = true;
   }
 
   function restoreForm() {
@@ -2991,8 +2995,9 @@
     if (!(params.num_agents >= 1)) { showError('探员数量至少为 1'); return; }
     // 指定顶点的数量按模式校验（单顶点 1、双顶点 1–2、三顶点 1–3、完美/最大化 3；留空自动）。
     const sv = (params.start_vertices || '').split(/[,，、;；\n]+/).map(s => s.trim()).filter(Boolean);
-    const svLimits = { single: [1, 1], dual: [1, 2], triple: [1, 3], perfect: [3, 3], maximize: [3, 3] };
+    const svLimits = { single: [1, 1], dual: [1, 2], triple: [1, 3], perfect: [0, 3], maximize: [3, 3] };
     const svLabel = { single: '单顶点多重', dual: '双顶点多重', triple: '三顶点多重', perfect: '完美多重', maximize: '最大化模式' };
+    if (params.mode === 'perfect') sv.length = 0; // 完美模式不使用指定顶点
     if (sv.length) {
       const lim = svLimits[params.mode] || [3, 3];
       if (sv.length < lim[0] || sv.length > lim[1]) {
@@ -3233,9 +3238,9 @@
           ? '施工顺序在禁止串区区域间移动，仅提示'
           : '未填禁止串区时为 —' },
       { k: '生成模式',
-        v: modeLabel(s.mode, (result.meta && result.meta.params || {}).layers),
+        v: modeLabel(s.mode),
         d: s.mode === 'perfect'
-          ? '逐层强制打满；达不到时降至可达到的最大层数'
+          ? '完美划分（Nuullll/multi-field 定义）：内点恰与三个互邻顶点成场，按合法顺序施工'
           : (s.mode === 'maximize' ? '随机搜索，AP 优先' : '多重启发式模板') },
       { k: '嵌套层数', v: s.layers ? fmtInt(s.layers) : '—', d: 'field 嵌套的最大层数' },
       { k: '建场段数', v: s.build_segments ? fmtInt(s.build_segments) : '—',

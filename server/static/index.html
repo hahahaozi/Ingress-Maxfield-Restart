@@ -50,14 +50,14 @@ pll=24.9936,121.5200"></textarea>
             <div id="est-reco" class="est-reco"></div>
             <div id="est-text" class="est-text"></div>
           </div>
-          <span class="tip" tabindex="0" aria-label="完美多重率说明">!<span class="tip-body">按“最外层三角形”做几何预估：在 Po 的凸包里选三个顶点，使三点所连三角形面积最大；取三角形质心，向三个顶点各作射线，把平面分成三个区域；三个区域里的 Po 数量越均衡（标准差越小），完美多重越容易打满。<br><br>这是开始前的启发式预估，用于快速判断是否值得选「完美多重」，不代表一定能打满；真正层数以计算结果为准。</span></span>
+          <span class="tip" tabindex="0" aria-label="完美多重率说明">!<span class="tip-body">按“最外层三角形”做几何预估：在 Po 的凸包里选三个顶点，使三点所连三角形面积最大；取三角形质心，向三个顶点各作射线，把平面分成三个区域；三个区域里的 Po 数量越均衡（标准差越小），完美多重越容易生成。<br><br>完美多重的定义（参考 Nuullll/multi-field）：每个内点恰好与三个互为相邻的顶点相连并位于其三角形内部；按合法施工顺序，每条 link 在左右两侧各形成最大 field。该模式使用全局确定性求解（不是随机搜索），不使用指定顶点与区域约束；求解失败时会提示并改用最大化模式。</span></span>
         </div>
       </div>
 
       <div class="assistant">
         <div class="section-title">AI 参数助手</div>
         <textarea id="ai-input" rows="2" spellcheck="false"
-placeholder="用一句话描述需求，例如：把嵌套打到完美 5 重，3 个探员一起建，内存紧所以只用 1 个 CPU"></textarea>
+placeholder="用一句话描述需求，例如：用完美多重模式，3 个探员一起建，内存紧所以只用 1 个 CPU"></textarea>
         <div class="ai-row">
           <div class="ai-hint">
             <div>自然语言 → 计算参数；</div>
@@ -70,7 +70,7 @@ placeholder="用一句话描述需求，例如：把嵌套打到完美 5 重，3
 
       <fieldset class="params">
         <legend>计算参数</legend>
-        <label class="span2">生成模式<span class="tip" tabindex="0" aria-label="模式说明">!<span class="tip-body">当前定位最大化：经典 Maxfield 随机搜索，AP 优先（默认）。<br><br>多重模式会引导 field 分裂时的“插入 portal”选择：<br>· 单顶点多重：优先在共享顶点附近插入，形成单顶点嵌套；<br>· 双顶点多重：优先在对面边附近插入，形成共享边的嵌套；<br>· 三顶点多重：优先插在面形心附近，三层嵌套更均衡；<br>· 完美 x 重：先搜索能逐层收缩的根三角形，再沿链强制“每层必连通”，保证打满 x 层（3–6），几何不满足时自动降级并提醒。<br><br>多重模式本质上是启发式模板，不保证数学最优；AP 仍会如实统计。</span></span>
+        <label class="span2">生成模式<span class="tip" tabindex="0" aria-label="模式说明">!<span class="tip-body">当前定位最大化：经典 Maxfield 随机搜索，AP 优先（默认）。<br><br>多重模式会引导 field 分裂时的“插入 portal”选择：<br>· 单顶点多重：优先在共享顶点附近插入，形成单顶点嵌套；<br>· 双顶点多重：优先在对面边附近插入，形成共享边的嵌套；<br>· 三顶点多重：优先插在面形心附近，三层嵌套更均衡；<br>· 完美多重：按 Nuullll/multi-field 的完美划分定义构建——每个内点恰好与三个互邻顶点成场并位于其三角形内，按合法顺序施工、每条 link 两侧各形成最大 field（全局确定性求解、不随机搜索；求解失败时提示并改用最大化）。<br><br>单/双/三顶点多重是启发式模板，不保证数学最优；AP 仍会如实统计。</span></span>
           <select id="mode">
             <option value="maximize">当前定位最大化</option>
             <option value="single">单顶点多重</option>
@@ -95,9 +95,9 @@ placeholder="用一句话描述需求，例如：把嵌套打到完美 5 重，3
           <textarea id="zones-blocked" rows="2" spellcheck="false" placeholder="区域C: portal5, portal6&#10;区域D: portal7, portal8"></textarea>
           <span class="hint">每行：区域名: portal 名, …（施工顺序尽量不跨区，仅统计提醒）</span>
         </label>
-        <label class="span2">指定顶点<span class="tip" tabindex="0" aria-label="指定顶点说明">!<span class="tip-body">可选：按模式填 1–3 个 portal 名（逗号分隔），作为第一个三角形的顶点。<br><br>单顶点多重填 1 个；双顶点多重填 1–2 个；三顶点多重填 1–3 个；最大化/完美模式填 3 个（或留空自动选）。<br><br>不足 3 个时，用离给定顶点最近的 portal 自动补全三角形（取面积最大的一组）。<br><br>完美模式会以这个三角形作为根三角形逐层收缩（几何不满足时会自动降级并提醒）；其他模式则作为第一个三角形。<br><br>名字要能在左侧列表里找到（可简写）；不存在、重复或共线会报错。<br><br>Alt+点击地图上的 portal 可快速填入（再次点击取消，最多 3 个）。</span></span>
+        <label class="span2">指定顶点<span class="tip" tabindex="0" aria-label="指定顶点说明">!<span class="tip-body">可选：按模式填 1–3 个 portal 名（逗号分隔），作为第一个三角形的顶点。<br><br>单顶点多重填 1 个；双顶点多重填 1–2 个；三顶点多重填 1–3 个；最大化模式填 3 个（或留空自动选）；完美多重不使用指定顶点（留空即可）。<br><br>不足 3 个时，用离给定顶点最近的 portal 自动补全三角形（取面积最大的一组）。<br><br>其他模式则作为第一个三角形；完美多重按全局完美划分自动求解。<br><br>名字要能在左侧列表里找到（可简写）；不存在、重复或共线会报错。<br><br>Alt+点击地图上的 portal 可快速填入（再次点击取消，最多 3 个）。</span></span>
           <input id="start-vertices" type="text" spellcheck="false" placeholder="可选：按模式 1–3 个 portal 名，逗号分隔，例如：冬季花架, 五大连池, 山译阅海苑">
-          <span class="hint">单顶点 1 个 / 双顶点 1–2 / 三顶点 1–3 / 最大化·完美 3 个</span>
+          <span class="hint">单顶点 1 个 / 双顶点 1–2 / 三顶点 1–3 / 最大化 3 个（完美多重不使用）</span>
         </label>
         <label>探员数量
           <input type="number" id="num_agents" value="1" min="1" max="40" step="1">

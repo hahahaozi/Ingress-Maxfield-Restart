@@ -22,6 +22,7 @@ from .maxfield.plan import Plan
 from .maxfield.generator import Generator
 from .maxfield.fielder import find_chain_triple
 from .maxfield.field import _interior_portals, _deep_chain_plan, _inside_triangle
+from .maxfield.perfect import build_perfect_plan, PerfectError
 from .maxfield.validate import collect_fields, validate_plan
 
 
@@ -1280,13 +1281,6 @@ def run(portals_text, params, progress=None, outdir=None,
     # Plan & optimise
     #
     strategy = mode
-    requested_layers = None
-    if mode == 'perfect':
-        requested_layers = int(params.get('layers', 5))
-        if not 3 <= requested_layers <= 6:
-            raise ValueError(
-                'Perfect multi-layer mode supports 3-6 layers, '
-                'got {0}.'.format(requested_layers))
     report(0.05, 'initialising plan')
     plan = Plan(portals,
                 num_agents=int(params.get('num_agents', 1)),
@@ -1314,238 +1308,40 @@ def run(portals_text, params, progress=None, outdir=None,
 
     if mode == 'perfect':
         #
-        # Find the deepest chain the portal layout can actually support
-        # and downgrade explicitly instead of silently missing layers.
-        # depth 0 is the outer field, so x layers = max depth x-1.
-        # A geometric chain can still be rejected because its links
-        # cross, so every candidate is trial-generated once first.
+        # 完美多重（Nuullll/multi-field 的完美划分定义）：每个内点恰好与三个
+        # 互为相邻的顶点相连并位于其三角形内部，按合法顺序施工，每条 link
+        # 在左右两侧各形成最大 field。该模式不做随机搜索，也不使用指定顶点
+        # 与区域软约束。
         #
-        target = requested_layers
-
-        def _maximize_fallback(reason):
-            warnings.append(reason)
+        if start_sel:
+            warnings.append(
+                '完美多重按全局完美划分自动生成，不使用「指定顶点」；已忽略。')
+        if zones:
+            warnings.append(
+                '完美多重按全局完美划分自动生成，区域约束不参与；已忽略。')
+        report(0.08, 'building perfect multi-field')
+        t_perf = time.time()
+        try:
+            info = build_perfect_plan(
+                plan, time_limit=float(params.get('perfect_time_limit', 120)))
+            print('[plan] perfect multi-field built in {0:.1f}s '
+                  '(links={1} fields={2} score={3})'.format(
+                      time.time() - t_perf, len(info['order']),
+                      sum(len(f) for f in info['fields']), info['score']),
+                  flush=True)
+        except PerfectError as exc:
+            warnings.append(
+                '无法生成完美多重方案（{0}）；已改用「最大化」模式生成。'
+                .format(exc))
             params['mode'] = 'maximize'
-            return Plan(portals,
+            mode = 'maximize'
+            strategy = 'maximize'
+            plan = Plan(portals,
                         num_agents=int(params.get('num_agents', 1)),
                         verbose=False,
                         field_strategy='maximize',
                         zone_of=zone_of,
                         zone_strict=zone_strict)
-
-        def _drop_outliers_retry(label):
-            """完美模式允许不把全部 Po 用上：从离群点开始逐个剔除重试。"""
-            if params.get('_no_drop') or len(portals) <= 12:
-                return None
-            lons = np.array([p['lon'] for p in portals], dtype=float)
-            lats = np.array([p['lat'] for p in portals], dtype=float)
-            cx, cy = lons.mean(), lats.mean()
-            order = [int(i) for i in np.argsort(
-                np.hypot(lons - cx, lats - cy))[::-1]]
-            pinned = set(start_sel['triple']) if start_sel else set()
-            dropped = []
-            max_k = min(8, max(0, len(portals) - 12))
-            for idx in order[:max_k]:
-                if idx in pinned:
-                    continue
-                dropped.append(idx)
-                drop_set = set(dropped)
-                sub = [p for i, p in enumerate(portals)
-                       if i not in drop_set]
-                sub_params = dict(params)
-                sub_params['_no_drop'] = True
-                try:
-                    res = run(sub, sub_params, progress=progress)
-                except Exception:
-                    continue
-                if res.get('stats', {}).get('mode') != 'perfect':
-                    continue
-                names = [portals[i]['name'] for i in dropped]
-                res.setdefault('warnings', [])
-                res['warnings'].insert(
-                    0,
-                    '{0}：为能嵌套打满，已忽略 {1} 个离群 Po（{2}）；'
-                    '如需全部使用，请改用「最大化」模式。'
-                    .format(label, len(dropped), '、'.join(names)))
-                res['stats']['requested_num_portals'] = len(portals)
-                return res
-            return None
-
-        def _subset_perfect_retry(triple):
-            """
-            完美模式允许不用全部 Po：只用起始三角形内/上的点做计划，
-            三角形外的 Po 直接忽略（它们的场无法无交叉地并进嵌套结构）。
-            """
-            if params.get('_no_drop'):
-                return None
-            proj = plan.portals_gno
-            tri = [int(i) for i in triple]
-            pts = proj[tri]
-            keep = set(tri)
-            for i in range(len(proj)):
-                if i in keep:
-                    continue
-                if _inside_triangle(pts, proj[i]):
-                    keep.add(i)
-            if len(keep) < target + 1 or len(keep) >= len(portals):
-                return None
-            sub = [portals[i] for i in sorted(keep)]
-            sub_params = dict(params)
-            sub_params['_no_drop'] = True
-            sub_params['output_csv'] = False
-            sub_params['images'] = False
-            sub_params['step_plots'] = False
-            sub_params['num_cpus'] = 1
-            sub_params['num_field_iterations'] = max(
-                10, min(int(sub_params.get('num_field_iterations', 10)), 50))
-            sub_params['start_vertices'] = '; '.join(
-                portals[i]['name'] for i in tri)
-            try:
-                res = run(_portals_text(sub), sub_params, progress=progress)
-            except Exception as exc:
-                print('[plan] subset retry error: {0}'.format(exc),
-                      file=sys.stderr, flush=True)
-                return None
-            if res.get('stats', {}).get('mode') != 'perfect':
-                return None
-            # 试跑只用了最少迭代；最终计划用用户要求的迭代次数重跑，
-            # 避免「选 1000 次却只迭代 50 次」以及层数打不满的问题。
-            final_params = dict(params)
-            final_params['_no_drop'] = True
-            final_params['start_vertices'] = sub_params['start_vertices']
-            try:
-                final_res = run(_portals_text(sub), final_params,
-                                progress=progress)
-            except Exception as exc:
-                print('[plan] subset final error: {0}'.format(exc),
-                      file=sys.stderr, flush=True)
-                final_res = None
-            if (final_res is not None
-                    and final_res.get('stats', {}).get('mode') == 'perfect'):
-                res = final_res
-            else:
-                return None
-            dropped = [portals[i]['name'] for i in range(len(portals))
-                       if i not in keep]
-            actual = int(res.get('stats', {}).get('layers', 0))
-            res.setdefault('warnings', [])
-            res['warnings'].insert(
-                0,
-                '完美 {0} 重只使用起始三角形内/上的 {1} 个 Po（共 {2} 个），'
-                '已忽略三角形外的 {3} 个 Po（{4}{5}）；'
-                '如需全部使用，请改用「最大化」模式。'
-                .format(actual, len(sub), len(portals), len(dropped),
-                        '、'.join(dropped[:8]),
-                        ' 等' if len(dropped) > 8 else ''))
-            if actual < requested_layers:
-                res['warnings'].insert(
-                    0,
-                    '完美 {0} 重无法打满：指定顶点与「link 不能交叉」约束下，'
-                    '当前最多只能做到完美 {1} 重（请求 {0} 重）。'
-                    '如需更高层数，请更换顶点或减少层数。'
-                    .format(requested_layers, actual))
-            res['stats']['requested_num_portals'] = len(portals)
-            return res
-
-        if start_sel:
-            triple = list(start_sel['triple'])
-            all_idx = list(range(len(plan.portals_gno)))
-            contents = _interior_portals(
-                plan.portals_gno, triple, all_idx)
-            while target > 3 and _deep_chain_plan(
-                    plan.portals_gno, triple, contents,
-                    target - 1, [800]) is None:
-                target -= 1
-            if _deep_chain_plan(plan.portals_gno, triple,
-                                contents, target - 1, [800]) is None:
-                retried = _subset_perfect_retry(triple)
-                if retried is not None:
-                    return retried
-                retried = _drop_outliers_retry(
-                    '完美 {0} 重'.format(target))
-                if retried is not None:
-                    return retried
-                plan = _maximize_fallback(
-                    '指定的三个顶点内部没有足够的可逐层收缩的 Po，'
-                    '连完美 3 重都无法打满；已改用「最大化」模式生成。')
-                mode = 'maximize'
-                strategy = 'maximize'
-            else:
-                if target != requested_layers:
-                    warnings.append(
-                        '指定顶点下最多只能完美 {0} 重（请求 {1} 重），'
-                        '已按 {0} 重生成。'.format(target, requested_layers))
-                if _trial_plan(triple, target - 1) is not None:
-                    plan.field_start = triple
-                    plan.pinned_start = True
-                    plan.field_max_depth = target - 1
-                else:
-                    chosen = None
-                    for t in range(target, 2, -1):
-                        cand = _find_planar_chain_triple(
-                            plan.portals_gno, t - 1,
-                            lambda tr, dep=t - 1: _trial_plan(tr, dep))
-                        if cand is not None:
-                            chosen = (cand, t)
-                            break
-                    if chosen is not None:
-                        triple, target = chosen
-                        plan.field_start = triple
-                        plan.pinned_start = True
-                        plan.field_max_depth = target - 1
-                        warnings.append(
-                            '指定顶点与「link 不能交叉」冲突：以这些顶点为起始三角形'
-                            '的方案会产生交叉 link（Ingress 不允许），已自动改用其它'
-                            '起始三角形（完美 {0} 重）。如需使用指定顶点，请更换顶点。'
-                            .format(target))
-                    else:
-                        retried = _subset_perfect_retry(triple)
-                        if retried is not None:
-                            return retried
-                        retried = _drop_outliers_retry(
-                            '完美 {0} 重'.format(target))
-                        if retried is not None:
-                            return retried
-                        plan = _maximize_fallback(
-                            '指定顶点下没有找到无交叉的完美 {0} 重方案；'
-                            '已自动改用「最大化」模式生成（AP 优先，不强制层数）。'
-                            '如需完美多重，请更换顶点或降低层数。'.format(target))
-                        mode = 'maximize'
-                        strategy = 'maximize'
-        else:
-            chosen = None
-            for t in range(target, 2, -1):
-                triple = _find_planar_chain_triple(
-                    plan.portals_gno, t - 1,
-                    lambda tr, dep=t - 1: _trial_plan(tr, dep))
-                if triple is not None:
-                    chosen = (list(triple), t)
-                    break
-            if chosen is None:
-                cand_triples = _planar_chain_candidates(
-                    plan.portals_gno, target - 1,
-                    max_candidates=8, samples=200)
-                for cand in cand_triples:
-                    retried = _subset_perfect_retry(list(cand))
-                    if retried is not None:
-                        return retried
-                retried = _drop_outliers_retry(
-                    '完美 {0} 重'.format(target))
-                if retried is not None:
-                    return retried
-                plan = _maximize_fallback(
-                    '当前 Po 群在完美模式下没有找到无交叉的起始三角形'
-                    '（至少 3 重）；已自动改用「最大化」模式生成。')
-                mode = 'maximize'
-                strategy = 'maximize'
-            else:
-                triple, target = chosen
-                if target != requested_layers:
-                    warnings.append(
-                        '因 Po 的数量/位置限制，无法实现完美 {0} 重；当前为完美 {1} 重，'
-                        '并按完美 {1} 重打满（{0} 层需要至少 {2} 个可逐层收缩的内部 Po）。'
-                        .format(requested_layers, target, requested_layers - 1))
-                plan.field_start = list(triple)
-                plan.field_max_depth = target - 1
     elif start_sel:
         #
         # Try the user's vertices as the starting triangle.  Some
@@ -1596,16 +1392,23 @@ def run(portals_text, params, progress=None, outdir=None,
     t_gen = time.time()
     print('[plan] portals={0} zones={1}  generating field plans ...'.format(
         len(portals), len(zones)), flush=True)
-    plan.optimize(
-        num_field_iterations=int(params.get('num_field_iterations', 1000)),
-        num_cpus=int(params.get('num_cpus', 1)),
-        progress=report,
-        pool=pool,
-        path_first=bool(params.get('path_first', True)))
-    print('[plan] field plans done in {0:.1f}s'.format(time.time() - t_gen),
-          flush=True)
+    if mode != 'perfect':
+        plan.optimize(
+            num_field_iterations=int(params.get('num_field_iterations', 1000)),
+            num_cpus=int(params.get('num_cpus', 1)),
+            progress=report,
+            pool=pool,
+            path_first=bool(params.get('path_first', True)))
+        print('[plan] field plans done in {0:.1f}s'.format(
+            time.time() - t_gen), flush=True)
     linear_reordered = False
-    if mode != 'perfect' and bool(params.get('linear_order', True)):
+    if mode == 'perfect':
+        plan.assignments = _linear_assignments(
+            plan, int(params.get('num_agents', 1)))
+        linear_reordered = True
+        print('[plan] perfect multi-field assignments (team walk)',
+              flush=True)
+    elif bool(params.get('linear_order', True)):
         try:
             linear_reordered = _linearize_build_order(
                 plan, int(params.get('build_segments', 10)))
@@ -1643,10 +1446,6 @@ def run(portals_text, params, progress=None, outdir=None,
         result['warnings'].append(
             '回头路：共 {0} 处连续反向 link（同一探员 A→B 后立即 B→A），'
             '建议调整施工顺序。'.format(result['stats']['backtrack_links']))
-    if mode == 'perfect' and result['stats']['layers'] < target:
-        result['warnings'].append(
-            '完美 {0} 重打满失败：实际只嵌套到 {1} 层。'.format(
-                target, result['stats']['layers']))
     if result['stats'].get('zone_crossings'):
         result['warnings'].append(
             '禁止串区（软约束）：探员施工顺序在区域间移动 {0} 次（未强制，仅提示；'

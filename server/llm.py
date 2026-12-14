@@ -58,8 +58,7 @@ Rules:
 - Only include the keys the user actually expressed an intent about.
 - Allowed keys and ranges:
   mode: one of maximize, single, dual, triple, perfect
-  layers: integer 3..6 (only with mode=perfect)
-  num_agents: integer 1..40 (number of agents splitting the work)
+  num_agents: integer 1..40 (number of agents building together)
   num_field_iterations: integer 1..100000 (search effort)
   num_cpus: integer 1..32 (parallel workers)
   max_route_solutions: integer 1..100000
@@ -80,9 +79,10 @@ Rules:
   start_vertices: string, the portal names the user wants as the starting
     triangle vertices, e.g. "portal A, portal B, portal C".
     Single-vertex mode takes exactly 1 name, dual-vertex mode 1-2,
-    triple-vertex mode 1-3; maximize/perfect take exactly 3 (fewer names
-    than 3 are auto-completed from nearby portals for the non-perfect
-    modes). Fill it ONLY when the user explicitly names portals; keep
+    triple-vertex mode 1-3; maximize takes exactly 3 (fewer names than 3
+    are auto-completed from nearby portals). Perfect mode does NOT use
+    start vertices - leave it out when mode=perfect.
+    Fill it ONLY when the user explicitly names portals; keep
     names exactly as written. Never guess names.
       of the area the user is covering — a residential compound gate, a
     campus gate, a park entrance, a mall entrance, a bridge, etc.
@@ -91,7 +91,11 @@ Rules:
     exactly as written. Never guess names.
 - Never invent portal coordinates and never output a portal list.
 - If a request is ambiguous, omit the ambiguous keys and explain briefly.
-- "完美 x 重" / "perfect x layers" means mode=perfect with layers=x.
+- "完美多重" / "perfect multi-field" means mode=perfect (the perfect
+  partition definition: every interior portal has exactly three mutually
+  adjacent neighbors forming a triangle that contains it; links are built
+  in a valid order so every link forms the maximal field on both sides).
+  There is no layer count parameter any more.
 - Only the allowed keys above can be applied. If the user asks for something
   the parameter set cannot express (portal restrictions, exclusions, a route
   shape, "don't cross", etc.), still return valid JSON but say plainly in
