@@ -73,47 +73,78 @@ class IterPool:
     def alive(self):
         return bool(self._procs) and all(p.is_alive() for p in self._procs)
 
+    def _spawn_worker(self, idx):
+        task_q = self._ctx.Queue()
+        proc = self._ctx.Process(
+            target=_iter_worker,
+            args=(task_q, self._result_q),
+            daemon=True)
+        proc.start()
+        self._task_qs[idx] = task_q
+        self._procs[idx] = proc
+        return proc
+
     def run_batch(self, plan, total, report=None, limit=None,
-                  tag=None, timeout=3600.0):
-        """把 total 个迭代任务分发到池里，返回 field 列表（按到达顺序）。"""
+                  tag=None, timeout=3600.0, max_respawns=3):
+        """把 total 个迭代任务分发到池里，返回 field 列表（按到达顺序）。
+
+        worker 意外退出（被杀、崩溃）时会自动重启该 worker 并把它
+        未完成的迭代号补发过去，而不是让整个任务失败。
+        """
         if not self._procs:
             self.start()
         workers = self.size if not limit else max(1, min(limit, self.size))
         workers = min(workers, len(self._procs))
         tag = tag or 'run-{0}'.format(int(time.time() * 1000))
-        for proc in self._procs[:workers]:
-            if not proc.is_alive():
-                raise RuntimeError('iteration pool worker died')
         for i in range(workers):
+            if not self._procs[i].is_alive():
+                self._spawn_worker(i)
             self._task_qs[i].put(('plan', tag, plan))
         for index in range(total):
             self._task_qs[index % workers].put(('iter', tag, index))
 
         results = []
-        done = 0
+        received = set()
+        pending = [set() for _ in range(workers)]
+        for index in range(total):
+            pending[index % workers].add(index)
         errors = []
+        respawns = [0] * workers
         deadline = time.time() + max(5.0, float(timeout))
-        while done < total:
+        while len(received) < total:
             if time.time() > deadline:
                 raise RuntimeError('iteration pool timed out')
-            if not any(p.is_alive() for p in self._procs[:workers]):
-                raise RuntimeError('iteration pool worker died')
+            for w in range(workers):
+                if self._procs[w].is_alive():
+                    continue
+                if respawns[w] >= max_respawns:
+                    raise RuntimeError(
+                        'iteration pool worker died {0} times'.format(
+                            respawns[w]))
+                respawns[w] += 1
+                self._spawn_worker(w)
+                self._task_qs[w].put(('plan', tag, plan))
+                for idx in sorted(pending[w]):
+                    if idx not in received:
+                        self._task_qs[w].put(('iter', tag, idx))
             try:
                 run_tag, index, fields, err = self._result_q.get(
                     timeout=0.5)
             except queue.Empty:
                 continue
-            if run_tag != tag:
-                # 上一个 batch 的迟到结果，丢弃
+            if run_tag != tag or index in received:
+                # 其它 batch 的迟到结果 / 重启后的重复结果
                 continue
-            done += 1
+            received.add(index)
+            pending[index % workers].discard(index)
             if err:
                 errors.append(err)
                 continue
             results.append(fields)
             if report is not None:
-                report(done / float(total), 'generating fields ~{0}/{1}'
-                       .format(done, total))
+                report(len(received) / float(total),
+                       'generating fields ~{0}/{1}'
+                       .format(len(received), total))
         if errors:
             raise RuntimeError('iteration failed: {0}'.format(errors[0]))
         return results
