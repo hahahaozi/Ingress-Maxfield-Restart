@@ -1406,17 +1406,42 @@ def run(portals_text, params, progress=None, outdir=None,
                 return None
             if res.get('stats', {}).get('mode') != 'perfect':
                 return None
+            # 试跑只用了最少迭代；最终计划用用户要求的迭代次数重跑，
+            # 避免「选 1000 次却只迭代 50 次」以及层数打不满的问题。
+            final_params = dict(params)
+            final_params['_no_drop'] = True
+            final_params['start_vertices'] = sub_params['start_vertices']
+            try:
+                final_res = run(_portals_text(sub), final_params,
+                                progress=progress)
+            except Exception as exc:
+                print('[plan] subset final error: {0}'.format(exc),
+                      file=sys.stderr, flush=True)
+                final_res = None
+            if (final_res is not None
+                    and final_res.get('stats', {}).get('mode') == 'perfect'):
+                res = final_res
+            else:
+                return None
             dropped = [portals[i]['name'] for i in range(len(portals))
                        if i not in keep]
+            actual = int(res.get('stats', {}).get('layers', 0))
             res.setdefault('warnings', [])
             res['warnings'].insert(
                 0,
                 '完美 {0} 重只使用起始三角形内/上的 {1} 个 Po（共 {2} 个），'
                 '已忽略三角形外的 {3} 个 Po（{4}{5}）；'
                 '如需全部使用，请改用「最大化」模式。'
-                .format(target, len(sub), len(portals), len(dropped),
+                .format(actual, len(sub), len(portals), len(dropped),
                         '、'.join(dropped[:8]),
                         ' 等' if len(dropped) > 8 else ''))
+            if actual < requested_layers:
+                res['warnings'].insert(
+                    0,
+                    '完美 {0} 重无法打满：指定顶点与「link 不能交叉」约束下，'
+                    '当前最多只能做到完美 {1} 重（请求 {0} 重）。'
+                    '如需更高层数，请更换顶点或减少层数。'
+                    .format(requested_layers, actual))
             res['stats']['requested_num_portals'] = len(portals)
             return res
 
