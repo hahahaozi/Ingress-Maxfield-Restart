@@ -2003,6 +2003,12 @@
     if (defaults.step_plots != null) $('#step_plots').checked = !!defaults.step_plots;
     if (defaults.mode && $('#mode')) { $('#mode').value = defaults.mode; syncModeInputs(); }
     if (defaults.layers != null && $('#layers')) $('#layers').value = defaults.layers;
+    if (defaults.agent_strategy && $('#agent_strategy')) {
+      $('#agent_strategy').value = defaults.agent_strategy;
+    }
+    if (defaults.path_first != null && $('#path_first')) {
+      $('#path_first').checked = !!defaults.path_first;
+    }
   }
 
   function syncPresetFromLimit(value) {
@@ -2405,8 +2411,10 @@
       output_csv: $('#output_csv').checked,
       images: $('#images').checked,
       step_plots: $('#step_plots').checked,
+      path_first: $('#path_first') ? $('#path_first').checked : true,
       mode: $('#mode').value || 'maximize',
       layers: Number($('#layers').value) || 5,
+      agent_strategy: $('#agent_strategy') ? $('#agent_strategy').value : 'route',
       zones_text: $('#zones') ? $('#zones').value.trim() : '',
       zones_blocked_text: $('#zones-blocked') ? $('#zones-blocked').value.trim() : '',
       start_vertices: $('#start-vertices') ? $('#start-vertices').value.trim() : '',
@@ -2434,11 +2442,14 @@
         ['num_agents', 'num_field_iterations', 'num_cpus',
           'max_route_solutions', 'max_route_runtime', 'under_field_limit']
           .forEach((key) => { if (p[key] != null) $('#' + key).value = p[key]; });
-        ['output_csv', 'images', 'step_plots'].forEach((key) => {
+        ['output_csv', 'images', 'step_plots', 'path_first'].forEach((key) => {
           if (p[key] != null) $('#' + key).checked = !!p[key];
         });
         if (p.mode && $('#mode')) $('#mode').value = p.mode;
         if (p.layers != null && $('#layers')) $('#layers').value = p.layers;
+        if (p.agent_strategy && $('#agent_strategy')) {
+          $('#agent_strategy').value = p.agent_strategy;
+        }
         if (p.zones_text != null && $('#zones')) $('#zones').value = p.zones_text;
     if (p.zones_blocked_text != null && $('#zones-blocked')) {
       $('#zones-blocked').value = p.zones_blocked_text;
@@ -2471,7 +2482,7 @@
     ['output_csv', 'images', 'step_plots'].forEach((id) => {
       $('#' + id).addEventListener('change', saveForm);
     });
-    ['mode', 'layers'].forEach((id) => {
+    ['mode', 'layers', 'agent_strategy'].forEach((id) => {
       const el = $('#' + id);
       if (!el) return;
       el.addEventListener('change', () => {
@@ -3223,9 +3234,14 @@
       { k: 'field 数', v: fmtInt(s.num_fields), d: '每个 field 1250 AP' },
       { k: 'AP / portal', v: fmtInt(perPortal), d: '越高越好' },
       { k: '单 agent 总长', v: (s.single_agent_length_m / 1000).toFixed(2), u: 'km',
-        d: '全部 link 长度之和' },
+        d: '走完全程的步行距离（起点间距离）' },
       { k: '建造耗时', v: fmtClock(s.build_time_s), d: '含并行探员的模拟耗时' },
-      { k: '探员数', v: fmtInt(s.num_agents), d: '同时施工的探员' },
+      { k: '探员数', v: fmtInt(s.num_agents),
+        d: s.num_agents > 1
+          ? (s.agent_strategy === 'round_robin'
+            ? '轮流协作：队伍一起走，一人一步'
+            : '按路线分段：每名探员负责连续一段')
+          : '同时施工的探员' },
       { k: '最多需 key', v: fmtInt(s.max_keys), d: '单个 portal 最多需要的 key' },
       { k: 'Field 下 link', v: fmtInt(s.under_field_links), cls: s.under_field_violations ? 'bad' : 'ok',
         d: `超过 ${fmtMeters(result.meta.params.under_field_limit || 0)} 的 ${fmtInt(s.under_field_violations)} 条` },
@@ -3316,7 +3332,7 @@
           </span>
           <span class="meta">出发 ${fmtClock(a.arrive)}<br>完成 ${fmtClock(a.depart)}</span>
         </li>`).join('')}</ol>
-      <p class="muted small">时间相对计划开始；步行距离 = 从上一个 link 终点走到本 link 起点。</p>`;
+      <p class="muted small">时间相对计划开始；步行距离 = 从上一个 link 起点走到本 link 起点（玩家投完 link 仍站在起点）。</p>`;
     $$('[data-agent]', pane).forEach((btn) => {
       btn.addEventListener('click', () => {
         state.activeAgent = Number(btn.dataset.agent);

@@ -102,6 +102,12 @@ placeholder="用一句话描述需求，例如：用完美多重模式，3 个�
         <label>探员数量
           <input type="number" id="num_agents" value="1" min="1" max="40" step="1">
         </label>
+        <label>多人分工<span class="tip" tabindex="0" aria-label="多人分工说明">!<span class="tip-body">按路线分段（默认）：把整条施工路线按全局顺序切成连续的若干段，每个探员负责一段并独立计时；遇到依赖未满足的 link 会自动等待。<br><br>轮流协作：队伍沿同一条路线一起走，link 轮流分给各探员（一人一步）。<br><br>仅在探员数量大于 1 时生效。</span></span>
+          <select id="agent_strategy">
+            <option value="route" selected>按路线分段</option>
+            <option value="round_robin">轮流协作（一人一步）</option>
+          </select>
+        </label>
         <label>迭代次数<span class="tip" tabindex="0" aria-label="参数说明">!<span class="tip-body">随机搜索候选 field 方案的轮数，每轮尝试一组三角形组合。越大越可能拿到更好的 field / 更高 AP，但耗时近似线性增长。<br><br>建议：小区域 300–1000；想多冲 field 2000–5000；42 个 portal 这种规模 1000 起步。同一列表多跑几次也可能拿到更好的方案。</span></span>
           <input type="number" id="num_field_iterations" value="1000" min="1" max="100000" step="1">
         </label>
@@ -351,6 +357,6 @@ placeholder="用一句话描述需求，例如：用完美多重模式，3 个�
   </div>
 </div>
 
-<script src="/static/app.js?v=52"></script>
+<script src="/static/app.js?v=53"></script>
 </body>
 </html>

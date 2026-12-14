@@ -43,7 +43,7 @@ from .maxfield.maxfield import (PortalParseError, __version__,
                                 parse_portal_text)
 from .planbuild import (_merge_zones, _parse_start_vertices, _parse_zones)
 
-SERVER_VERSION = '1.6.10'
+SERVER_VERSION = '1.6.11'
 
 MAX_PORTALS_TEXT = 200_000
 
@@ -61,6 +61,7 @@ DEFAULT_PARAMS = {
     'layers': 5,
     'build_segments': 10,
     'path_first': True,
+    'agent_strategy': 'route',
     'zones_text': '',
     'zones_blocked_text': '',
     'start_vertices': '',
@@ -146,6 +147,14 @@ def _layers_param(params):
     return value
 
 
+def _agent_strategy_param(params):
+    value = params.get('agent_strategy', DEFAULT_PARAMS['agent_strategy'])
+    if value not in ('route', 'round_robin'):
+        raise HTTPException(
+            400, '参数 agent_strategy 必须是 route 或 round_robin')
+    return value
+
+
 def _start_vertices_param(params):
     """Normalise "specify the starting triangle" to a comma string."""
     value = params.get('start_vertices', DEFAULT_PARAMS['start_vertices'])
@@ -194,6 +203,7 @@ def _validate_request(body):
         'layers': _layers_param(params),
         'build_segments': _int_param(params, 'build_segments'),
         'path_first': _bool_param(params, 'path_first'),
+        'agent_strategy': _agent_strategy_param(params),
         'zones_text': zones_text,
         'zones_blocked_text': zones_blocked_text,
         'start_vertices': start_vertices,
@@ -264,6 +274,10 @@ def _assistant_params(params):
         clean['mode'] = _mode_param(params)
     if 'layers' in params:
         clean['layers'] = _layers_param(params)
+    if 'agent_strategy' in params:
+        clean['agent_strategy'] = _agent_strategy_param(params)
+    if 'path_first' in params:
+        clean['path_first'] = _bool_param(params, 'path_first')
     if 'zones_text' in params:
         value = params['zones_text']
         if not isinstance(value, str):

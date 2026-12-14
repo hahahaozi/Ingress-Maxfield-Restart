@@ -583,11 +583,13 @@ def _build_segments(plan, fields, links_ordered, limit):
                         if owner & member_ids)
         lon = float(np.mean([plan.portals[v]['lon'] for v in portals]))
         lat = float(np.mean([plan.portals[v]['lat'] for v in portals]))
+        cxy = plan.portals_mer[portals].mean(axis=0)
         segments.append({
             'fields': sorted(member_ids),
             'portals': portals,
             'links': int(seg_links),
             'centroid': [lon, lat],
+            'centroid_xy': [float(cxy[0]), float(cxy[1])],
         })
     return segments
 
@@ -687,15 +689,20 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
     # Agent assignments
     #
     assignments = []
-    team_prev = None
+    prev_origin_by_agent = {}
     for order, ass in enumerate(plan.assignments):
         agent = _as_int(ass['agent'])
         origin = _as_int(ass['location'])
         dest = _as_int(ass['link'])
-        walk = 0
-        # 多人一起：队伍沿同一条路线移动，步行距离按上一条 link 的终点算。
-        if team_prev is not None:
-            walk = _as_int(plan.portals_dists[team_prev, origin])
+        # 步行口径：玩家投完 link 仍站在起点，从该探员上一个 link 的
+        # 起点走到本 link 的起点（与 router.route_agents 一致）。
+        walk = ass.get('walk_m')
+        if walk is None:
+            prev = prev_origin_by_agent.get(agent)
+            walk = 0 if prev is None else _as_int(
+                plan.portals_dists[prev, origin])
+        else:
+            walk = _as_int(walk)
         assignments.append({
             'order': order,
             'agent': agent,
@@ -705,7 +712,7 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
             'depart': _as_float(ass['depart']),
             'walk_m': walk,
         })
-        team_prev = dest
+        prev_origin_by_agent[agent] = origin
     #
     # Key preparation
     #
@@ -821,13 +828,13 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
     if strict_flags and zones_list:
         for path in agent_paths:
             for prev, nxt in zip(path, path[1:]):
-                dest, origin = prev.get('d'), nxt.get('o')
-                if not (isinstance(dest, int) and isinstance(origin, int)):
+                origin, origin2 = prev.get('o'), nxt.get('o')
+                if not (isinstance(origin, int) and isinstance(origin2, int)):
                     continue
-                if not (0 <= dest < len(zones_list)
-                        and 0 <= origin < len(zones_list)):
+                if not (0 <= origin < len(zones_list)
+                        and 0 <= origin2 < len(zones_list)):
                     continue
-                z1, z2 = zones_list[dest], zones_list[origin]
+                z1, z2 = zones_list[origin], zones_list[origin2]
                 if z1 < 0 or z2 < 0 or z1 == z2:
                     continue
                 if (z1 < len(strict_flags) and strict_flags[z1]) or \
@@ -840,6 +847,13 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
     if plan.assignments:
         build_time = max(_as_float(ass['depart'])
                          for ass in plan.assignments)
+    # 单探员走完全程的步行距离：相邻 link 起点之间的距离之和。
+    single_walk = 0.0
+    for k in range(1, len(links_ordered)):
+        single_walk += float(
+            plan.portals_dists[links_ordered[k - 1][0],
+                               links_ordered[k][0]])
+    graph.length = single_walk
     ap_portals = _as_int(graph.ap_portals)
     ap_links = _as_int(graph.ap_links)
     ap_fields = _as_int(graph.ap_fields)
@@ -853,7 +867,7 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
         'ap_fields': ap_fields,
         'max_keys': _as_int(graph.max_keys),
         'build_time_s': build_time,
-        'single_agent_length_m': _as_float(graph.length),
+        'single_agent_length_m': _as_float(single_walk),
         'under_field_links': sum(1 for link in links
                                  if link['under_field']),
         'under_field_violations': len(validation['violations']),
@@ -863,6 +877,7 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
         'backtrack_links': _as_int(backtrack_links),
         'gate_failures': _as_int(gate_failures),
         'num_agents': plan.num_agents,
+        'agent_strategy': str(params.get('agent_strategy', 'route')),
         'mode': str(params.get('mode', 'maximize')),
         'path_first': bool(params.get('path_first', True)),
         'layers': _field_nesting_depth(
@@ -947,7 +962,7 @@ _LINK_BUILD_S = 30.0
 
 def _segment_nn_order(segments):
     """Nearest-neighbour order of segments starting from the westmost one."""
-    cents = [s['centroid'] for s in segments]
+    cents = [s.get('centroid_xy', s['centroid']) for s in segments]
     remaining = list(range(len(cents)))
     if not remaining:
         return []
@@ -1033,15 +1048,17 @@ def _linearize_build_order(plan, max_segments=10):
     sequence = list(seg_order)
     sequence += [si for si in blocks if si not in sequence]
     seg_rank = {si: rank for rank, si in enumerate(sequence)}
+    edge_segment = {edge: link_segment(edge) for edge in ordered}
     #
-    # Topological order with segment priority: dependencies must always
-    # be built first (a field needs its earlier edges), while the
-    # segment rank keeps the team sweeping across the map instead of
-    # jumping back and forth.
+    # 拓扑顺序 + 段优先 + 段内最近邻：依赖必须先满足（field 需要它更早的
+    # 边），段序保证队伍整体扫过地图；段内从当前位置挑起点最近的 ready
+    # link。玩家投完 link 仍站在起点，所以"当前位置"是上一个 link 的起点
+    # （与 router.route_agents / reorder.get_path_length 的口径一致）。
     #
     original_index = {edge: i for i, edge in enumerate(ordered)}
     children = {edge: [] for edge in ordered}
     indegree = {edge: 0 for edge in ordered}
+    preds = {edge: [] for edge in ordered}
     for edge in ordered:
         for dep in graph.edges[edge]['depends']:
             if not isinstance(dep, (tuple, list)):
@@ -1050,63 +1067,261 @@ def _linearize_build_order(plan, max_segments=10):
             if dep_edge not in indegree:
                 continue
             children[dep_edge].append(edge)
+            preds[edge].append(dep_edge)
             indegree[edge] += 1
-    import heapq
-    heap = [(seg_rank.get(link_segment(edge), len(sequence)),
-             original_index[edge], edge)
-            for edge in ordered if indegree[edge] == 0]
-    heapq.heapify(heap)
+    ready_by_seg = {}
+    for edge in ordered:
+        if indegree[edge] == 0:
+            ready_by_seg.setdefault(edge_segment[edge], []).append(edge)
     new_order = []
-    while heap:
-        _, _, edge = heapq.heappop(heap)
-        new_order.append(edge)
-        for child in children[edge]:
+    current_seg = None
+    last_origin = None
+    remaining = len(ordered)
+    while remaining:
+        seg = None
+        if current_seg in ready_by_seg and ready_by_seg[current_seg]:
+            seg = current_seg
+        else:
+            candidates = [si for si, items in ready_by_seg.items() if items]
+            if not candidates:
+                break
+            seg = min(candidates, key=lambda si: seg_rank.get(si, len(sequence)))
+        items = ready_by_seg[seg]
+        if last_origin is None:
+            chosen = min(items, key=lambda e: original_index[e])
+        else:
+            chosen = min(
+                items,
+                key=lambda e: (float(plan.portals_dists[last_origin, e[0]]),
+                               original_index[e]))
+        items.remove(chosen)
+        if not items:
+            ready_by_seg.pop(seg, None)
+        current_seg = seg
+        new_order.append(chosen)
+        last_origin = chosen[0]
+        remaining -= 1
+        for child in children[chosen]:
             indegree[child] -= 1
             if indegree[child] == 0:
-                heapq.heappush(
-                    heap,
-                    (seg_rank.get(link_segment(child), len(sequence)),
-                     original_index[child], child))
+                ready_by_seg.setdefault(edge_segment[child], []).append(child)
     if len(new_order) != len(ordered):
         return False
+    if 4 <= len(new_order) <= 600:
+        new_order = _relocate_linear_order(
+            plan, new_order, edge_segment, preds, children)
     for index, edge in enumerate(new_order):
         graph.edges[edge]['order'] = index
     plan.linear_order = True
     return True
 
 
-def _linear_assignments(plan, num_agents):
-    """多人一起：同一路线、同一条时间轴，link 轮流分给各探员。
+def _relocate_linear_order(plan, order, edge_segment, preds, children):
+    """Precedence-preserving relocate local search for a linear order.
 
-    不是把 build order 切成连续几段各做一段；而是队伍一起走完整个
-    顺序，第 1 条 link 给 1 号、第 2 条给 2 号……所有人全程参与。
-    时间轴按全局顺序推进（步行 1 m/s、每条 link 30 s），与
-    ``Plan.route_agents`` 的计时口径一致。
+    Each move takes one link and re-inserts it at another position that
+    keeps every dependency before its dependents.  Distance is measured
+    between consecutive link origins (the player stays at the origin);
+    crossing construction segments gets a large penalty so the search
+    straightens each segment instead of breaking the sweep.
+    """
+    n = len(order)
+    if n < 3:
+        return order
+    dist = lambda a, b: float(plan.portals_dists[a, b])
+    JUMP_PENALTY = 1_000_000.0
+    pos = {e: i for i, e in enumerate(order)}
+    seg = [edge_segment[e] for e in order]
+
+    def pair_cost(x, y, ix, iy):
+        c = dist(x[0], y[0])
+        if seg[ix] != seg[iy]:
+            c += JUMP_PENALTY
+        return c
+
+    for _pass in range(4):
+        improved = False
+        for i in range(n):
+            edge = order[i]
+            lo, hi = 0, n - 1
+            ok = True
+            for p in preds.get(edge, ()):
+                pp = pos.get(p)
+                if pp is None:
+                    continue
+                lo = max(lo, pp if pp > i else pp + 1)
+            for c in children.get(edge, ()):
+                cc = pos.get(c)
+                if cc is None:
+                    continue
+                hi = min(hi, cc - 1 if cc > i else cc)
+            if not ok or lo > hi:
+                continue
+            a = order[i - 1] if i > 0 else None
+            b = order[i + 1] if i + 1 < n else None
+            remove_cost = 0.0
+            if a is not None:
+                remove_cost -= pair_cost(a, edge, i - 1, i)
+            if b is not None:
+                remove_cost -= pair_cost(edge, b, i, i + 1)
+            if a is not None and b is not None:
+                remove_cost += pair_cost(a, b, i - 1, i + 1)
+            reduced = order[:i] + order[i + 1:]
+            best_j, best_delta = None, -1e-9
+            for j in range(lo, hi + 1):
+                c = reduced[j - 1] if j > 0 else None
+                f = reduced[j] if j < len(reduced) else None
+                add_cost = 0.0
+                if c is not None:
+                    add_cost += pair_cost(c, edge, pos[c], i)
+                if f is not None:
+                    add_cost += pair_cost(edge, f, i, pos[f])
+                if c is not None and f is not None:
+                    add_cost -= pair_cost(c, f, pos[c], pos[f])
+                delta = remove_cost + add_cost
+                if delta < best_delta:
+                    best_delta, best_j = delta, j
+            if best_j is None:
+                continue
+            reduced.insert(best_j, edge)
+            order = reduced
+            pos = {e: idx for idx, e in enumerate(order)}
+            seg = [edge_segment[e] for e in order]
+            improved = True
+        if not improved:
+            break
+    return order
+
+
+def _route_chunks(plan, ordered, num_agents):
+    """Split ordered links into contiguous chunks, one per agent.
+
+    Small plans use a dynamic program minimising the slowest agent's
+    estimated time (walk between origins + 30 s per link); larger plans
+    split the link count evenly.  Returns one agent index per link.
+    """
+    n = len(ordered)
+    if n == 0:
+        return []
+    count = max(1, min(int(num_agents), n))
+    origins = [e[0] for e in ordered]
+    prefix = [0.0] * (n + 1)
+    for k in range(1, n):
+        prefix[k + 1] = prefix[k] + float(
+            plan.portals_dists[origins[k - 1], origins[k]])
+    build = _LINK_BUILD_S
+
+    def chunk_cost(i, j):
+        return build * (j - i + 1) + (prefix[j + 1] - prefix[i + 1])
+
+    if n <= 350:
+        INF = float('inf')
+        dp = [[INF] * (n + 1) for _ in range(count + 1)]
+        cut = [[0] * (n + 1) for _ in range(count + 1)]
+        dp[0][0] = 0.0
+        for k in range(1, count + 1):
+            for i in range(1, n + 1):
+                best, best_j = INF, i
+                for j in range(k - 1, i):
+                    val = max(dp[k - 1][j], chunk_cost(j, i - 1))
+                    if val < best:
+                        best, best_j = val, j
+                dp[k][i] = best
+                cut[k][i] = best_j
+        owners = [0] * n
+        i = n
+        bounds = []
+        for k in range(count, 0, -1):
+            j = cut[k][i]
+            bounds.append((j, i - 1))
+            i = j
+        bounds.reverse()
+        for agent, (lo, hi) in enumerate(bounds):
+            for x in range(lo, hi + 1):
+                owners[x] = agent
+        return owners
+    owners = []
+    for idx in range(n):
+        owners.append(min(count - 1, (idx * count) // n))
+    return owners
+
+
+def _linear_assignments(plan, num_agents, strategy='route'):
+    """Assign the linear build order to agents.
+
+    ``route`` (default): 按路线分段——整条施工路线按全局顺序切成连续的
+    若干段，每个探员负责一段；各探员按自己的路线独立计时，遇到尚未满足
+    的 link 依赖会等待。``round_robin``: 队伍沿同一条路线一起走，link
+    轮流分给各探员（旧行为，保留可选）。
+
+    步行口径统一为：玩家投完 link 仍站在起点，相邻 link 之间的步行距离
+    是「上一个 link 的起点 → 本 link 的起点」（与 Plan.route_agents /
+    reorder.get_path_length 一致）。
     """
     graph = plan.graph
     ordered = sorted(graph.edges,
                      key=lambda edge: graph.edges[edge]['order'])
     count = max(1, int(num_agents))
-    clock = 0.0
-    team_pos = None
+    strategy = str(strategy or 'route')
+    if strategy not in ('route', 'round_robin'):
+        strategy = 'route'
+    if not ordered:
+        return []
+    if count == 1 or strategy == 'round_robin':
+        clock = 0.0
+        prev_origin = None
+        assignments = []
+        for index, (origin, dest) in enumerate(ordered):
+            agent = index % count
+            if prev_origin is None:
+                walk = 0.0
+                arrive = 0.0
+            else:
+                walk = float(plan.portals_dists[prev_origin, origin])
+                arrive = clock + walk / _WALK_SPEED_MPS
+            depart = arrive + _LINK_BUILD_S
+            clock = depart
+            prev_origin = origin
+            assignments.append({
+                'agent': int(agent),
+                'location': int(origin),
+                'link': int(dest),
+                'arrive': round(arrive, 3),
+                'depart': round(depart, 3),
+                'walk_m': walk,
+            })
+        return assignments
+    owners = _route_chunks(plan, ordered, count)
+    agent_available = [0.0] * count
+    agent_prev_origin = [None] * count
+    depart_by_edge = {}
     assignments = []
     for index, (origin, dest) in enumerate(ordered):
-        agent = index % count
-        if team_pos is None:
+        agent = owners[index]
+        prev = agent_prev_origin[agent]
+        if prev is None:
             walk = 0.0
-            arrive = 0.0
         else:
-            walk = float(plan.portals_dists[team_pos, origin])
-            arrive = clock + walk / _WALK_SPEED_MPS
+            walk = float(plan.portals_dists[prev, origin])
+        ready_time = 0.0
+        for dep in graph.edges[(origin, dest)]['depends']:
+            if isinstance(dep, (tuple, list)):
+                d = depart_by_edge.get(tuple(dep))
+                if d is not None:
+                    ready_time = max(ready_time, d)
+        reach_origin = agent_available[agent] + walk / _WALK_SPEED_MPS
+        arrive = max(reach_origin, ready_time)
         depart = arrive + _LINK_BUILD_S
-        clock = depart
-        team_pos = dest
+        agent_available[agent] = depart
+        agent_prev_origin[agent] = origin
+        depart_by_edge[(origin, dest)] = depart
         assignments.append({
             'agent': int(agent),
             'location': int(origin),
             'link': int(dest),
             'arrive': round(arrive, 3),
             'depart': round(depart, 3),
+            'walk_m': walk,
         })
     return assignments
 
@@ -1413,7 +1628,8 @@ def run(portals_text, params, progress=None, outdir=None,
     linear_reordered = False
     if mode == 'perfect':
         plan.assignments = _linear_assignments(
-            plan, int(params.get('num_agents', 1)))
+            plan, int(params.get('num_agents', 1)),
+            str(params.get('agent_strategy', 'route')))
         linear_reordered = True
         print('[plan] perfect multi-field assignments (team walk)',
               flush=True)
@@ -1426,7 +1642,8 @@ def run(portals_text, params, progress=None, outdir=None,
                 '线性施工顺序重排失败：{0}（保持原顺序）。'.format(err))
     if linear_reordered:
         plan.assignments = _linear_assignments(
-            plan, int(params.get('num_agents', 1)))
+            plan, int(params.get('num_agents', 1)),
+            str(params.get('agent_strategy', 'route')))
         print('[plan] linear build order applied ({0} links)'.format(
             len(plan.graph.edges)), flush=True)
     else:

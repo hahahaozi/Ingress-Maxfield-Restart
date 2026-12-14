@@ -202,9 +202,11 @@ class PlanBuildTest(unittest.TestCase):
         self.assertGreater(stats['num_fields'], 0)
         self.assertEqual(stats['crossings'], 0)
         self.assertGreaterEqual(stats['layers'], 1)
-        # team walk together: assignments round-robin, order strictly increasing
+        # 默认按路线分段：每名探员负责连续一段，order 严格递增
         self.assertEqual(result['assignments'][0]['agent'], 0)
-        self.assertEqual(result['assignments'][1]['agent'], 1)
+        agents = [a['agent'] for a in result['assignments']]
+        switches = sum(1 for x, y in zip(agents, agents[1:]) if x != y)
+        self.assertLessEqual(switches, 1)
         for i, a in enumerate(result['assignments']):
             self.assertEqual(int(a['order']), i)
             self.assertIn('o', a)
@@ -835,10 +837,10 @@ if __name__ == '__main__':
 
 
 class LinearAssignmentTest(unittest.TestCase):
-    """多人协作：一起走完整条路线，link 轮流分配（不是切成三段）。"""
+    """线性路线多人分配：默认按路线分段，也可选轮流出 link。"""
 
     @staticmethod
-    def _plan(n):
+    def _plan(n, depends=None):
         import numpy as np
         import networkx as nx
 
@@ -849,24 +851,56 @@ class LinearAssignmentTest(unittest.TestCase):
         plan.portals_dists = np.zeros((n, n))
         graph = nx.DiGraph()
         for i in range(n - 1):
-            graph.add_edge(i, i + 1, order=i)
+            graph.add_edge(i, i + 1, order=i, depends=[])
+        if depends:
+            for edge, deps in depends.items():
+                graph.edges[edge]['depends'] = list(deps)
         plan.graph = graph
         return plan
 
     def test_round_robin_agents(self):
         from server.planbuild import _linear_assignments
-        ass = _linear_assignments(self._plan(7), 3)
+        ass = _linear_assignments(self._plan(7), 3, strategy='round_robin')
         self.assertEqual([a.get("agent") for a in ass], [0, 1, 2, 0, 1, 2])
         self.assertEqual([a.get("location") for a in ass], [0, 1, 2, 3, 4, 5])
 
-    def test_team_walks_together(self):
+    def test_route_strategy_contiguous_chunks(self):
+        from server.planbuild import _linear_assignments
+        ass = _linear_assignments(self._plan(7), 3)
+        agents = [a['agent'] for a in ass]
+        self.assertEqual(agents[0], 0)
+        self.assertEqual(set(agents), {0, 1, 2})
+        runs = [agents[0]]
+        for a in agents[1:]:
+            if a != runs[-1]:
+                runs.append(a)
+        self.assertEqual(len(runs), len(set(agents)))  # 每名探员一段连续
+        self.assertEqual([a['location'] for a in ass], list(range(6)))
+
+    def test_walk_uses_origins(self):
         import numpy as np
         from server.planbuild import _linear_assignments
         plan = self._plan(4)
-        plan.portals_dists = np.full((4, 4), 10.0)
-        ass = _linear_assignments(plan, 2)
+        plan.portals_dists = np.zeros((4, 4))
+        plan.portals_dists[0, 1] = 10.0
+        ass = _linear_assignments(plan, 2, strategy='round_robin')
         self.assertEqual([a.get("agent") for a in ass], [0, 1, 0])
-        # 第一条 0->1 无步行；之后队伍从上一条终点出发，每段步行 10 m、link 30 s
+        # 第一条无步行；第二条从上一个 link 起点 0 走到起点 1（10 m），
+        # 不是从终点 1 出发（那样会是 0 m）
         self.assertAlmostEqual(ass[0]["arrive"], 0.0, places=2)
+        self.assertAlmostEqual(ass[0]["walk_m"], 0.0, places=2)
+        self.assertAlmostEqual(ass[1]["walk_m"], 10.0, places=2)
         self.assertAlmostEqual(ass[1]["arrive"], 40.0, places=2)
-        self.assertAlmostEqual(ass[2]["arrive"], 80.0, places=2)
+        self.assertAlmostEqual(ass[2]["arrive"], 70.0, places=2)
+
+    def test_route_strategy_waits_for_dependency(self):
+        from server.planbuild import _linear_assignments
+        depends = {(2, 3): [(0, 1)]}
+        plan = self._plan(5, depends)
+        ass = _linear_assignments(plan, 2)
+        # 4 条 link 分两段（2/2）：探员 1 的第一条 link 依赖探员 0 的第一条
+        self.assertEqual(ass[2]['agent'], 1)
+        self.assertAlmostEqual(ass[0]['depart'], 30.0, places=2)
+        self.assertAlmostEqual(ass[2]['arrive'], 30.0, places=2)
+        self.assertAlmostEqual(ass[2]['depart'], 60.0, places=2)
+        self.assertAlmostEqual(ass[3]['depart'], 90.0, places=2)

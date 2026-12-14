@@ -42,7 +42,7 @@ ALLOWED_PARAMS = (
     'mode', 'layers', 'build_segments', 'num_agents', 'num_field_iterations', 'num_cpus',
     'max_route_solutions', 'max_route_runtime', 'under_field_limit',
     'output_csv', 'images', 'step_plots', 'zones_text', 'zones_blocked_text',
-    'start_vertices',
+    'start_vertices', 'agent_strategy', 'path_first',
 )
 
 MODES = ('maximize', 'single', 'dual', 'triple', 'perfect')
@@ -84,6 +84,11 @@ Rules:
     start vertices - leave it out when mode=perfect.
     Fill it ONLY when the user explicitly names portals; keep
     names exactly as written. Never guess names.
+  agent_strategy: "route" (default; split the route into contiguous
+    sections, one per agent, agents work in parallel and wait for
+    dependencies) or "round_robin" (the team walks together and takes
+    turns on links).
+  path_first: boolean (prefer fewer backtracks, AP second).
       of the area the user is covering — a residential compound gate, a
     campus gate, a park entrance, a mall entrance, a bridge, etc.
     e.g. "gate A, bridge B".
@@ -351,7 +356,7 @@ def _clean_params(raw):
         if key not in raw:
             continue
         value = raw[key]
-        if key in ('output_csv', 'images', 'step_plots'):
+        if key in ('output_csv', 'images', 'step_plots', 'path_first'):
             if isinstance(value, bool):
                 clean[key] = value
             else:
@@ -371,6 +376,11 @@ def _clean_params(raw):
                 raise InvalidParams('参数 build_segments 应为整数')
             if not 1 <= value <= 10:
                 raise InvalidParams('参数 build_segments 需在 1 到 10 之间')
+            clean[key] = value
+        elif key == 'agent_strategy':
+            if value not in ('route', 'round_robin'):
+                raise InvalidParams(
+                    '参数 agent_strategy 应为 route 或 round_robin')
             clean[key] = value
         elif key in ('num_agents', 'num_field_iterations', 'num_cpus',
                      'max_route_solutions'):
