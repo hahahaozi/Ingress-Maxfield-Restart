@@ -43,7 +43,7 @@ from .maxfield.maxfield import (PortalParseError, __version__,
                                 parse_portal_text)
 from .planbuild import (_merge_zones, _parse_start_vertices, _parse_zones)
 
-SERVER_VERSION = '1.6.12'
+SERVER_VERSION = '1.7.0'
 
 MAX_PORTALS_TEXT = 200_000
 
@@ -58,7 +58,7 @@ DEFAULT_PARAMS = {
     'images': False,
     'step_plots': False,
     'mode': 'maximize',
-    'layers': 5,
+    'layers': 3,
     'build_segments': 10,
     'path_first': True,
     'agent_strategy': 'route',
@@ -79,9 +79,9 @@ PARAM_LIMITS = {
 
 # Generation modes. "maximize" is the classical random-search planner;
 # the others bias the recursive field splitter towards single-vertex,
-# dual-vertex, triple-vertex ("centroid") or depth-limited ("perfect")
-# nesting.
-GEN_MODES = ('maximize', 'single', 'dual', 'triple', 'perfect')
+# dual-vertex, triple-vertex ("centroid") or a homogeneous recursive
+# bamboo ("bamboo").
+GEN_MODES = ('maximize', 'single', 'dual', 'triple', 'bamboo')
 
 UNDER_FIELD_PRESETS = [
     {'label': '2 km（2024 年 1 月后的规则）', 'value': 2000},

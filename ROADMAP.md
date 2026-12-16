@@ -1,17 +1,17 @@
 # 开发路线图（Roadmap）
 
-> 当前版本 **v1.6.9**（后端 `SERVER_VERSION`，基于 maxfield 4.1.0）。已交付：单/双/三顶点
-> 启发式多重、按 Nuullll/multi-field 定义实现的完美多重（完美划分 + 合法施工序列 + 两侧最大 field，
-> 确定性全局求解；不再使用 3–6 层/指定起始三角形，旧描述保留为历史）、多探员同行轮流协作、
+> 当前版本 **v1.7.0**（后端 `SERVER_VERSION`，基于 maxfield 4.1.0）。已交付：单/双/三顶点
+> 启发式多重、竹笋/完全多重（递归中心点细分，3–6 重可选，v1.7.0 起替代已移除的完美多重）、
+> 多探员同行轮流协作、
 > CSV/TXT/Intel URL 导入、区域约束（允许串区 / 禁止串区）、底图/高对比配色/分步播放/GIF、
 > AI 参数助手（OpenAI 兼容 + Anthropic Messages）、地图选区编辑栏（矩形/多边形/圆形 +
 > 编辑/撤销/持久化 + 层数着色）、Docker 部署。
 > v1.6.0 起移除 OSRM 路线/行程（用户判断达不到设想目标）。
 >
-> **v4.3 / v1.6.9 完美多重更新**：`server/maxfield/perfect.py` 实现 Nuullll/multi-field 的完美划分
-> 定义；完美模式不使用 `layers`、`start_vertices`、区域约束；求解失败时自动改用最大化并提醒；
-> 47 Po 规模约 20–30 秒（`perfect_time_limit` 默认 120 秒）。下方目标 1/4 中旧的「3–6 重」
-> 「逐层收缩」描述仅作历史记录。
+> **v1.7.0 竹笋更新**：完美多重（`perfect.py` 与前端预估）已删除，改为 `server/maxfield/bamboo.py`
+> 实现的竹笋（完全多重 / HCF，参考 Konano/Ingress-Field-Design）：`mode=bamboo` + `layers=3..6`，
+> 按 8/24 出度与 2km under-field 规则定向；不使用指定顶点、区域约束、随机迭代。下方目标中
+> 关于完美多重/旧式 3–6 重链式收缩的记录仅作历史。
 >
 > 状态总览：
 

@@ -20,9 +20,8 @@ import numpy as np
 from .maxfield.maxfield import parse_portal_text, __version__
 from .maxfield.plan import Plan
 from .maxfield.generator import Generator
-from .maxfield.fielder import find_chain_triple
-from .maxfield.field import _interior_portals, _deep_chain_plan, _inside_triangle
-from .maxfield.perfect import build_perfect_plan, PerfectError
+from .maxfield.field import _interior_portals, _inside_triangle
+from .maxfield.bamboo import build_bamboo_plan, BambooError
 from .maxfield.validate import collect_fields, validate_plan
 
 
@@ -350,7 +349,8 @@ def _parse_start_vertices(raw, portals, mode='maximize'):
     * ``single``   -> exactly 1 vertex (the shared vertex);
     * ``dual``     -> 1-2 vertices (the pair);
     * ``triple``   -> 1-3 vertices;
-    * ``maximize`` / ``perfect`` -> exactly 3 (or empty = auto).
+    * ``maximize`` -> exactly 3 (or empty = auto);
+    * ``bamboo``   -> 不使用指定顶点（填入会报错）。
 
     When fewer than 3 names are given, the remaining vertices are
     auto-completed from nearby portals (largest triangle area) so the
@@ -384,12 +384,12 @@ def _parse_start_vertices(raw, portals, mode='maximize'):
         return None
     limits = {
         'single': (1, 1), 'dual': (1, 2), 'triple': (1, 3),
-        'perfect': (3, 3), 'maximize': (3, 3),
+        'bamboo': (0, 0), 'maximize': (3, 3),
     }.get(mode, (3, 3))
     lo, hi = limits
     if not lo <= len(names) <= hi:
         label = {'single': '单顶点多重', 'dual': '双顶点多重',
-                 'triple': '三顶点多重', 'perfect': '完美多重',
+                 'triple': '三顶点多重', 'bamboo': '竹笋',
                  'maximize': '最大化模式'}.get(mode, '该模式')
         if lo == hi:
             raise ValueError(
@@ -1425,7 +1425,9 @@ def run(portals_text, params, progress=None, outdir=None,
 
     report(0.02, 'parsing portal list')
     _mode = params.get('mode', 'maximize')
-    _iter_desc = 'n/a (perfect deterministic)' if _mode == 'perfect' else params.get('num_field_iterations', 1000)
+    _iter_desc = ('n/a (bamboo geometric)'
+                  if _mode == 'bamboo'
+                  else params.get('num_field_iterations', 1000))
     print('[plan] start  params: mode={0} iterations={1} cpus={2} agents={3}'.format(
         _mode,
         _iter_desc,
@@ -1474,26 +1476,20 @@ def run(portals_text, params, progress=None, outdir=None,
     # Generation mode (needed before "指定顶点" to validate the count)
     #
     mode = str(params.get('mode', 'maximize'))
-    if mode not in ('maximize', 'single', 'dual', 'triple', 'perfect'):
+    if mode not in ('maximize', 'single', 'dual', 'triple', 'bamboo'):
         raise ValueError('Unknown generation mode: {0}'.format(mode))
     #
     # Optional explicit starting triangle ("指定顶点"): single/dual/triple
     # allow 1-3 names and auto-complete the triangle from nearby portals;
-    # maximize/perfect require exactly 3 (or empty = auto).
+    # maximize requires exactly 3 (or empty = auto); bamboo does not use it.
     #
-    start_sel = _parse_start_vertices(
-        params.get('start_vertices', ''), portals, mode)
-    if start_sel and mode == 'perfect':
-        names = '、'.join(portals[gno]['name'] for gno in start_sel['specified'])
-        if start_sel['added']:
-            added = '、'.join(portals[gno]['name'] for gno in start_sel['added'])
-            warnings.append(
-                '指定顶点：{0}（已自动补全「{1}」组成首个三角形）。'
-                .format(names, added))
-        else:
-            warnings.append(
-                '指定顶点：{0}（首个三角形以这三个 portal 为顶点）。'
-                .format(names))
+    if mode == 'bamboo':
+        start_sel = None
+        if str(params.get('start_vertices', '') or '').strip():
+            warnings.append('竹笋按几何递归自动生成，不使用「指定顶点」；已忽略。')
+    else:
+        start_sel = _parse_start_vertices(
+            params.get('start_vertices', ''), portals, mode)
     #
     # Plan & optimise
     #
@@ -1523,51 +1519,36 @@ def run(portals_text, params, progress=None, outdir=None,
             return None
         return graph if (graph.ap is not None and graph.ap >= 0) else None
 
-    if mode == 'perfect':
+    if mode == 'bamboo':
         #
-        # 完美多重（Nuullll/multi-field 的完美划分定义）：每个内点恰好与三个
-        # 互为相邻的顶点相连并位于其三角形内部，按合法顺序施工，每条 link
-        # 在左右两侧各形成最大 field。该模式不做随机搜索，也不使用指定顶点
-        # 与区域软约束。
+        # 竹笋（完全多重 / Homogeneous fields）：外层三角形 ABC 内递归取
+        # 中心点 P，连 PA/PB/PC 并递归三个子三角形，使外层三角形内均匀
+        # 覆盖 N 层 field。链接方向由出度上限（8/24）与 2km under-field
+        # 规则共同决定。
         #
-        if start_sel:
-            warnings.append(
-                '完美多重按全局完美划分自动生成，不使用「指定顶点」；已忽略。')
         if zones:
-            warnings.append(
-                '完美多重按全局完美划分自动生成，区域约束不参与；已忽略。')
-        report(0.08, 'building perfect multi-field')
-        t_perf = time.time()
-        target_layers = int(params.get('layers', 5))
+            warnings.append('竹笋按几何递归自动生成，区域约束不参与；已忽略。')
+        layers = int(params.get('layers', 3))
+        if not 3 <= layers <= 6:
+            raise ValueError('竹笋层数必须在 3 到 6 之间。')
+        under_limit = params.get('under_field_limit', 2000)
+        if under_limit is not None:
+            under_limit = float(under_limit)
+            if under_limit <= 0:
+                under_limit = None
+        report(0.08, 'building bamboo (homogeneous fields)')
+        t_bam = time.time()
         try:
-            info = build_perfect_plan(
-                plan, time_limit=float(params.get('perfect_time_limit', 120)),
-                target_layers=target_layers)
-            print('[plan] perfect multi-field built in {0:.1f}s '
-                  '(links={1} fields={2} score={3})'.format(
-                      time.time() - t_perf, len(info['order']),
-                      sum(len(f) for f in info['fields']), info['score']),
-                  flush=True)
-            actual_layers = info.get('layers')
-            if (actual_layers is not None
-                    and actual_layers != target_layers):
-                warnings.append(
-                    '完美多重在当前点群几何下最大嵌套层数为 {0} 层，'
-                    '未达到目标 {1} 层；已使用最接近的完美方案。'
-                    .format(actual_layers, target_layers))
-        except PerfectError as exc:
-            warnings.append(
-                '无法生成完美多重方案（{0}）；已改用「最大化」模式生成。'
-                .format(exc))
-            params['mode'] = 'maximize'
-            mode = 'maximize'
-            strategy = 'maximize'
-            plan = Plan(portals,
-                        num_agents=int(params.get('num_agents', 1)),
-                        verbose=False,
-                        field_strategy='maximize',
-                        zone_of=zone_of,
-                        zone_strict=zone_strict)
+            info = build_bamboo_plan(
+                plan, layers=layers, under_field_limit=under_limit,
+                time_limit=float(params.get('bamboo_time_limit', 120)),
+                seed=params.get('seed', 20261214))
+        except BambooError as exc:
+            raise ValueError('无法生成竹笋方案：{0}'.format(exc))
+        print('[plan] bamboo built in {0:.1f}s (layers={1} links={2} '
+              'fields={3})'.format(
+                  time.time() - t_bam, layers, len(info['order']),
+                  sum(len(f) for f in info['fields'])), flush=True)
     elif start_sel:
         #
         # Try the user's vertices as the starting triangle.  Some
@@ -1618,7 +1599,7 @@ def run(portals_text, params, progress=None, outdir=None,
     t_gen = time.time()
     print('[plan] portals={0} zones={1}  generating field plans ...'.format(
         len(portals), len(zones)), flush=True)
-    if mode != 'perfect':
+    if mode != 'bamboo':
         plan.optimize(
             num_field_iterations=int(params.get('num_field_iterations', 1000)),
             num_cpus=int(params.get('num_cpus', 1)),
@@ -1628,13 +1609,11 @@ def run(portals_text, params, progress=None, outdir=None,
         print('[plan] field plans done in {0:.1f}s'.format(
             time.time() - t_gen), flush=True)
     linear_reordered = False
-    if mode == 'perfect':
-        plan.assignments = _linear_assignments(
-            plan, int(params.get('num_agents', 1)),
-            str(params.get('agent_strategy', 'route')))
+    if mode == 'bamboo':
+        # 竹笋的 link 顺序由几何依赖决定，不能再做线性重排；多人分配
+        # 仍按 _linear_assignments（route / round_robin）处理。
         linear_reordered = True
-        print('[plan] perfect multi-field assignments (team walk)',
-              flush=True)
+        print('[plan] bamboo order kept (no linear reorder)', flush=True)
     elif bool(params.get('linear_order', True)):
         try:
             linear_reordered = _linearize_build_order(

@@ -27,69 +27,11 @@ January 2020 - A complete re-write of original Ingress Maxfield.
 
 import itertools
 import numpy as np
-from scipy.spatial import ConvexHull
-from .field import (Field, DeadendError, _interior_portals,
-                    _deep_chain_plan)
+from .field import Field, DeadendError, _interior_portals
 
 # Number of attempts to complete a field in the event of a deadend
 _N_FIELD_ATTEMPTS = 100
 
-
-def find_chain_triple(portals_gno, need, max_candidates=10, samples=400):
-    """
-    Search for a starting triangle that supports a guaranteed chain of
-    ``need`` nested splits (i.e. ``need + 1`` layers overall).
-
-    Candidates are all triples of convex-hull portals (when the hull is
-    small) plus random triples, ranked by the number of interior
-    portals. The most promising candidates are then checked with the
-    exact chain planner used by the fielding engine, so a returned
-    triangle is guaranteed to be usable.
-
-    Inputs:
-      portals_gno :: (N,2) array of scalars
-        The gnomonic projection coordinates of N portals
-      need :: integer
-        Number of further nesting levels to guarantee
-
-    Returns: triple or None
-      triple :: 3-length list of integers (portal indices), or None
-                when no triangle can support the requested chain.
-    """
-    n = len(portals_gno)
-    if need <= 0 or n < need + 1:
-        return None
-    try:
-        hull = [int(i) for i in ConvexHull(portals_gno).vertices]
-    except Exception:
-        hull = list(range(min(n, 8)))
-    if len(hull) < 3:
-        return None
-    pool = list(range(n))
-    cands = set()
-    # The starting triangle must itself be a perimeter triangle: the
-    # fielding engine seeds the outermost fields from hull portals, so a
-    # chain triangle that is not on the hull cannot be used as a root.
-    if len(hull) <= 9:
-        for triple in itertools.combinations(hull, 3):
-            cands.add(tuple(sorted(int(i) for i in triple)))
-    rng = np.random.default_rng(20240602)
-    for _ in range(samples):
-        cands.add(tuple(sorted(int(i) for i in
-                               rng.choice(hull, 3, replace=False))))
-    scored = []
-    for triple in cands:
-        contents = _interior_portals(portals_gno, list(triple), pool)
-        scored.append((len(contents), triple, contents))
-    scored.sort(key=lambda item: -item[0])
-    for count, triple, contents in scored[:max_candidates]:
-        if count < need:
-            break
-        plan = _deep_chain_plan(portals_gno, list(triple), contents,
-                                need, [700])
-        if plan is not None:
-            return list(triple)
-    return None
 
 class Fielder:
     """
@@ -108,7 +50,7 @@ class Fielder:
             The gnomonic projection coordinates of N portals
           strategy :: string
             Splitter selection strategy for the multi-layer modes
-            ("maximize", "single", "dual", "triple", "perfect").
+            ("maximize", "single", "dual", "triple").
           max_depth :: integer or None
             Maximum field nesting depth for the multi-layer modes.
           zone_of :: dict or None
@@ -145,54 +87,6 @@ class Fielder:
             if zone >= 0 and zone == self._zone(b):
                 score += 1
         return score
-
-    def _spread_triple(self, perim_portals):
-        """
-        Pick the "spread" perimeter triangle: a farthest pair of perimeter
-        portals plus the perimeter portal farthest from their connecting
-        line. This yields the largest starting triangle, which is what the
-        guaranteed multi-layer chains need.
-
-        Inputs:
-          perim_portals :: M-length array of scalars
-            The indices of M portals along the convex hull
-
-        Returns: triple or None
-          triple :: 3-length list of integers, or None if M < 3
-        """
-        m = len(perim_portals)
-        if m < 3:
-            return None
-        pts = self.portals_gno[perim_portals]
-        #
-        # Farthest pair.
-        #
-        best_pair, best_dist = (0, 1), -1.0
-        for a in range(m):
-            for b in range(a + 1, m):
-                d = float(np.hypot(*(pts[a] - pts[b])))
-                if d > best_dist:
-                    best_pair, best_dist = (a, b), d
-        a, b = best_pair
-        #
-        # Perimeter portal farthest from line a-b.
-        #
-        line = pts[b] - pts[a]
-        norm = np.hypot(*line)
-        if norm == 0:
-            return [perim_portals[a], perim_portals[b],
-                    perim_portals[(a + 1) % m]]
-        best_c, best_area = None, -1.0
-        for c in range(m):
-            if c in (a, b):
-                continue
-            rel = pts[c] - pts[a]
-            area = abs(line[0]*rel[1] - line[1]*rel[0]) / norm
-            if area > best_area:
-                best_c, best_area = c, area
-        if best_c is None:
-            return None
-        return [perim_portals[a], perim_portals[b], perim_portals[best_c]]
 
     def reset(self, num_links, num_firstgen):
         """
@@ -261,72 +155,36 @@ class Fielder:
             num_firstgen = 0
             self.graph.firstgen_fields = []
         #
-        # Loop over candidate starting triangles. For the "perfect
-        # x-layer" mode, try the "spread" triangle (the three perimeter
-        # portals with the largest enclosed area / the most interior
-        # portals) first, because a guaranteed nested chain needs a
-        # starting triangle that contains enough interior portals.
-        #
+        # Loop over candidate starting triangles.
         # All portal indices, used by candidate-triangle scoring.
         pool = list(range(len(self.portals_gno)))
-        if self.strategy == 'perfect':
-            triples = []
-            seeds = {}
-            if self.start_triple and first:
-                triples.append(list(self.start_triple))
-                seeds[tuple(int(v) for v in self.start_triple)] = \
-                    int(self.start_triple[0])
-            #
-            # With pinned_start the user explicitly chose the vertices:
-            # try only that triangle and let the layer ladder downgrade
-            # the depth when it is geometrically impossible.
-            #
-            if not (self.pinned_start and first):
-                spread = self._spread_triple(perim_portals)
-                if spread is not None:
-                    triples.append(spread)
-                    seeds[tuple(int(v) for v in spread)] = int(spread[0])
-                for i in range(num_perim):
-                    triple = [perim_portals[i], perim_portals[i-1],
-                              perim_portals[(i+1) % num_perim]]
-                    if not any(set(triple) == set(t) for t in triples):
-                        triples.append(triple)
-                        seeds[tuple(int(v) for v in triple)] = \
-                            int(perim_portals[i])
-                triples[1:] = sorted(
-                    triples[1:],
-                    key=lambda t: (-self._zone_score(t),
-                                   -len(_interior_portals(
-                                       self.portals_gno, t, pool))))
+        triples = []
+        seeds = {}
+        if self.pinned_start and self.start_triple and first:
+            triples.append(list(self.start_triple))
+            seeds[tuple(int(v) for v in self.start_triple)] = \
+                int(self.start_triple[0])
         else:
-            triples = []
-            seeds = {}
-            if self.pinned_start and self.start_triple and first:
-                triples.append(list(self.start_triple))
-                seeds[tuple(int(v) for v in self.start_triple)] = \
-                    int(self.start_triple[0])
-            else:
-                for i in np.random.permutation(range(num_perim)):
-                    triple = [perim_portals[i], perim_portals[i-1],
-                              perim_portals[(i+1) % num_perim]]
-                    triples.append(triple)
-                    seeds[tuple(int(v) for v in triple)] = \
-                        int(perim_portals[i])
-                # Soft zone preference: try the most zone-coherent
-                # perimeter triangles first, then the ones that contain
-                # the most portals (they tend to succeed on the first
-                # build attempt, which keeps the search from exploding).
-                triples.sort(
-                    key=lambda t: (-self._zone_score(t),
-                                   -len(_interior_portals(
-                                       self.portals_gno, t, pool))))
+            for i in np.random.permutation(range(num_perim)):
+                triple = [perim_portals[i], perim_portals[i-1],
+                          perim_portals[(i+1) % num_perim]]
+                triples.append(triple)
+                seeds[tuple(int(v) for v in triple)] = \
+                    int(perim_portals[i])
+            # Soft zone preference: try the most zone-coherent
+            # perimeter triangles first, then the ones that contain
+            # the most portals (they tend to succeed on the first
+            # build attempt, which keeps the search from exploding).
+            triples.sort(
+                key=lambda t: (-self._zone_score(t),
+                               -len(_interior_portals(
+                                   self.portals_gno, t, pool))))
         for triple in triples:
             #
             # Build initial field from the candidate portals
             #
             vertices = np.random.permutation(triple)
             fld = Field(vertices, exterior=True,
-                        force_chain=(self.strategy == 'perfect'),
                         zone_of=self.zone_of)
             #
             # Try to build fields within this field

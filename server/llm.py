@@ -45,7 +45,7 @@ ALLOWED_PARAMS = (
     'start_vertices', 'agent_strategy', 'path_first',
 )
 
-MODES = ('maximize', 'single', 'dual', 'triple', 'perfect')
+MODES = ('maximize', 'single', 'dual', 'triple', 'bamboo')
 
 SYSTEM_PROMPT = """\
 You translate a user's request (Chinese or English) about an Ingress
@@ -57,7 +57,8 @@ Return ONLY a JSON object, no markdown fences, exactly in the shape:
 Rules:
 - Only include the keys the user actually expressed an intent about.
 - Allowed keys and ranges:
-  mode: one of maximize, single, dual, triple, perfect
+  mode: one of maximize, single, dual, triple, bamboo
+  layers: integer 3..6 (bamboo layers; only with mode=bamboo)
   num_agents: integer 1..40 (number of agents building together)
   num_field_iterations: integer 1..100000 (search effort)
   num_cpus: integer 1..32 (parallel workers)
@@ -80,8 +81,8 @@ Rules:
     triangle vertices, e.g. "portal A, portal B, portal C".
     Single-vertex mode takes exactly 1 name, dual-vertex mode 1-2,
     triple-vertex mode 1-3; maximize takes exactly 3 (fewer names than 3
-    are auto-completed from nearby portals). Perfect mode does NOT use
-    start vertices - leave it out when mode=perfect.
+    are auto-completed from nearby portals). Bamboo mode does NOT use
+    start vertices - leave it out when mode=bamboo.
     Fill it ONLY when the user explicitly names portals; keep
     names exactly as written. Never guess names.
   agent_strategy: "route" (default; split the route into contiguous
@@ -96,11 +97,11 @@ Rules:
     exactly as written. Never guess names.
 - Never invent portal coordinates and never output a portal list.
 - If a request is ambiguous, omit the ambiguous keys and explain briefly.
-- "完美多重" / "perfect multi-field" means mode=perfect (the perfect
-  partition definition: every interior portal has exactly three mutually
-  adjacent neighbors forming a triangle that contains it; links are built
-  in a valid order so every link forms the maximal field on both sides).
-  There is no layer count parameter any more.
+- "竹笋" / "bamboo" / "homogeneous fields" / "N 重竹笋" means mode=bamboo
+  with layers=N (3..6): pick an outer triangle and recursively connect an
+  interior portal to the three vertices, splitting each triangle into
+  three until every point inside the outer triangle is covered by N
+  fields uniformly.
 - Only the allowed keys above can be applied. If the user asks for something
   the parameter set cannot express (portal restrictions, exclusions, a route
   shape, "don't cross", etc.), still return valid JSON but say plainly in
@@ -458,7 +459,7 @@ def extract_params(text):
     data = _parse_json(reply)
     raw = data.get('params') if isinstance(data, dict) else None
     params = _clean_params(raw)
-    if 'layers' in params and params.get('mode') != 'perfect':
+    if 'layers' in params and params.get('mode') != 'bamboo':
         params.pop('layers')
     explain = ''
     if isinstance(data, dict) and isinstance(data.get('explain'), str):

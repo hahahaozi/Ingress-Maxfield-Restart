@@ -752,33 +752,6 @@ table.grid tr.violation td { color: #ffc3ca; background: rgba(255, 93, 115, .07)
 .warnings-box ul.warnings { margin: 0; padding-left: 18px; }
 .warnings-box li { font-size: 12px; color: #e6e0c8; }
 
-/* heuristic perfect-multi-layer estimate, shown under the portal list */
-.est {
-  margin-top: 8px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border: 1px solid rgba(94, 232, 255, .25);
-  border-radius: 10px;
-  background: rgba(94, 232, 255, .05);
-  padding: 7px 12px;
-  font-size: 12px;
-  color: #cfe9f2;
-}
-
-.est-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: #5ee8ff;
-  box-shadow: 0 0 8px rgba(94, 232, 255, .7);
-  flex: none;
-}
-
-.est-dot.mid { background: #ffcf5a; box-shadow: 0 0 8px rgba(255, 207, 90, .7); }
-.est-dot.low { background: #ff7688; box-shadow: 0 0 8px rgba(255, 118, 136, .7); }
-.est-text { line-height: 1.5; }
-
 .debug-log { max-height: 320px; }
 
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -1266,21 +1239,6 @@ textarea#zones-blocked:focus {
   font-size: 11px;
   color: var(--muted);
   line-height: 1.5;
-}
-
-/* 完美多重率预估：追加模式推荐（只提示，不自动选择） */
-.est-main {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1;
-}
-.est-reco {
-  display: block;
-  font-weight: 400;
-  font-size: 11.5px;
-  color: var(--muted);
 }
 
 /* ---------------- 2026-12-11 UI 细节：按钮/对齐/推荐大字/垃圾桶/延迟提示 ------------- */

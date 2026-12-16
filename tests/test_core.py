@@ -184,56 +184,80 @@ class PlanBuildTest(unittest.TestCase):
                 self.assertLess(int(dep), int(link['order']))
         self.assertGreaterEqual(result['stats'].get('build_segments', 0), 1)
 
-    def test_perfect_multi_field_runs(self):
+    @staticmethod
+    def _bamboo_text(layers):
+        """Recursive centroid construction of a synthetic bamboo portal set."""
+        pts = [(38.0, -78.0), (38.0, -77.995), (38.012, -78.0)]
+
+        def rec(tri, depth):
+            if depth <= 1:
+                return
+            a, b, c = tri
+            p = ((a[0] + b[0] + c[0]) / 3.0,
+                 (a[1] + b[1] + c[1]) / 3.0)
+            pts.append(p)
+            rec((a, b, p), depth - 1)
+            rec((b, c, p), depth - 1)
+            rec((c, a, p), depth - 1)
+
+        rec(tuple(pts), layers)
+        return '\n'.join(
+            'P{0}; pll={1:.8f},{2:.8f}'.format(i, p[0], p[1])
+            for i, p in enumerate(pts))
+
+    def test_bamboo_plan_3_layers_runs(self):
         params = {
-            'mode': 'perfect',
+            'mode': 'bamboo',
+            'layers': 3,
             'num_agents': 2,
-            'num_field_iterations': 10,
             'num_cpus': 1,
             'output_csv': False,
             'images': False,
             'step_plots': False,
-            'perfect_time_limit': 60,
+            'bamboo_time_limit': 30,
         }
-        result = run(self.text, params)
+        result = run(self._bamboo_text(3), params)
         stats = result['stats']
-        self.assertEqual(stats['mode'], 'perfect')
-        self.assertGreater(stats['num_links'], 0)
-        self.assertGreater(stats['num_fields'], 0)
+        self.assertEqual(stats['mode'], 'bamboo')
+        self.assertEqual(stats['layers'], 3)
+        self.assertEqual(stats['num_links'], 15)
+        self.assertEqual(stats['num_fields'], 13)
         self.assertEqual(stats['crossings'], 0)
-        self.assertGreaterEqual(stats['layers'], 1)
-        # 默认按路线分段：每名探员负责连续一段，order 严格递增
-        self.assertEqual(result['assignments'][0]['agent'], 0)
-        agents = [a['agent'] for a in result['assignments']]
-        switches = sum(1 for x, y in zip(agents, agents[1:]) if x != y)
-        self.assertLessEqual(switches, 1)
+        self.assertEqual(stats['under_field_violations'], 0)
         for i, a in enumerate(result['assignments']):
             self.assertEqual(int(a['order']), i)
-            self.assertIn('o', a)
-            self.assertIn('d', a)
         for link in result['links']:
             for dep in (link.get('depends_links') or []):
                 self.assertLess(int(dep), int(link['order']))
 
-    def test_perfect_layers_target_best_effort(self):
-        with open(EXAMPLE, encoding='utf-8') as fin:
-            full_text = fin.read()
-        base = {
-            'mode': 'perfect',
+    def test_bamboo_plan_4_layers_runs(self):
+        params = {
+            'mode': 'bamboo',
+            'layers': 4,
             'num_agents': 1,
-            'num_field_iterations': 10,
             'num_cpus': 1,
             'output_csv': False,
             'images': False,
             'step_plots': False,
-            'perfect_time_limit': 30,
+            'bamboo_time_limit': 30,
         }
-        hit = run(full_text, dict(base, layers=6))
-        self.assertEqual(hit['stats']['layers'], 6)
-        self.assertFalse(any('未达到目标 6 层' in w for w in hit['warnings']))
-        miss = run(full_text, dict(base, layers=3))
-        self.assertNotEqual(miss['stats']['layers'], 3)
-        self.assertTrue(any('未达到目标 3 层' in w for w in miss['warnings']))
+        result = run(self._bamboo_text(4), params)
+        stats = result['stats']
+        self.assertEqual(stats['mode'], 'bamboo')
+        self.assertEqual(stats['layers'], 4)
+        self.assertEqual(stats['num_links'], 42)
+        self.assertEqual(stats['num_fields'], 40)
+        self.assertEqual(stats['crossings'], 0)
+
+    def test_bamboo_api_rejects_bad_layers(self):
+        from fastapi.testclient import TestClient
+        from server.app import create_app
+        with TestClient(create_app(ROOT)) as client:
+            res = client.post('/api/plan', json={
+                'portals': self._bamboo_text(3),
+                'params': {'mode': 'bamboo', 'layers': 2},
+            })
+        self.assertEqual(res.status_code, 400, res.text)
 
     def test_small_plan_is_consistent_and_json_safe(self):
         params = {
@@ -446,18 +470,18 @@ class LlmTest(_IsolatedDataDir):
 
     def test_not_configured(self):
         with self.assertRaises(llm.LLMNotConfigured):
-            llm.extract_params('完美 5 重')
+            llm.extract_params('竹笋 5 重')
 
     @mock.patch('server.llm._chat')
     def test_fenced_json_is_parsed(self, chat):
         self.configure()
         chat.return_value = (
             '```json\n'
-            '{"params": {"mode": "perfect", "layers": 5, '
+            '{"params": {"mode": "bamboo", "layers": 5, '
             '"num_agents": 2, "num_cpus": 1}, "explain": "已设置"}\n'
             '```')
-        params, explain = llm.extract_params('完美 5 重，2 个探员')
-        self.assertEqual(params, {'mode': 'perfect', 'layers': 5,
+        params, explain = llm.extract_params('竹笋 5 重，2 个探员')
+        self.assertEqual(params, {'mode': 'bamboo', 'layers': 5,
                                   'num_agents': 2, 'num_cpus': 1})
         self.assertEqual(explain, '已设置')
 
@@ -469,7 +493,7 @@ class LlmTest(_IsolatedDataDir):
             llm.extract_params('乱写')
 
     @mock.patch('server.llm._chat')
-    def test_layers_only_with_perfect(self, chat):
+    def test_layers_only_with_bamboo(self, chat):
         self.configure()
         chat.return_value = '{"params": {"mode": "single", "layers": 5}}'
         params, _ = llm.extract_params('单顶点多重')
@@ -664,7 +688,7 @@ class StartVerticesParseTest(unittest.TestCase):
         self.assertEqual(len(got['triple']), 3)
         self.assertEqual(got['specified'], [0, 1])
         with self.assertRaises(ValueError):
-            _parse_start_vertices('冬季花架', self.PORTALS, 'perfect')
+            _parse_start_vertices('冬季花架', self.PORTALS, 'bamboo')
 
     def test_unknown_name_raises(self):
         with self.assertRaises(ValueError) as ctx:

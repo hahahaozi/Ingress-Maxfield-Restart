@@ -225,92 +225,12 @@ def _interior_portals(portals_gno, vertices, pool):
             _inside_triangle(v_pts, portals_gno[i])]
 
 
-def _child_sets(portals_gno, vertices, splitter, contents):
-    """
-    Compute the interior portal sets of the three children produced by
-    splitting ``vertices`` on ``splitter``.
-
-    Returns: sets :: 3-length list of lists
-      sets[0] is the exterior child opposite the anchor vertex,
-      sets[1] and sets[2] are the children sharing the anchor vertex.
-    """
-    v = list(vertices)
-    triples = [[splitter, v[1], v[2]],
-               [v[0], v[1], splitter],
-               [v[0], v[2], splitter]]
-    pool = [i for i in contents if i != splitter]
-    return [_interior_portals(portals_gno, t, pool) for t in triples]
-
-
-_DEEP_CHAIN_CACHE = {}
-
-
-def _remember_chain(key, plan):
-    if len(_DEEP_CHAIN_CACHE) > 8192:
-        _DEEP_CHAIN_CACHE.clear()
-    _DEEP_CHAIN_CACHE[key] = plan
-
-
-def _deep_chain_plan(portals_gno, vertices, contents, need, budget):
-    """
-    Search for a split of ``vertices`` such that the resulting tree has a
-    nested chain reaching ``need`` further levels.
-
-    The chain visits one child per level; each split consumes one interior
-    portal, so a child that continues the chain must contain at least
-    ``need - 1`` interior portals.
-
-    Returns: plan or None
-      plan :: dict with keys 'splitter' and 'child' (index 0..2 of the
-              child that continues the chain)
-      None :: no split can reach the required depth
-    """
-    if need <= 0:
-        return {'splitter': None, 'child': None}
-    if len(contents) < need:
-        return None
-    cache_key = (tuple(int(v) for v in vertices),
-                 need, frozenset(int(c) for c in contents))
-    cached = _DEEP_CHAIN_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-    if budget[0] <= 0:
-        return None
-    budget[0] -= 1
-    #
-    # Order candidate splitters by the size of their largest child, so the
-    # most promising split is tried first.
-    #
-    cands = []
-    for splitter in contents:
-        sets = _child_sets(portals_gno, vertices, splitter, contents)
-        cands.append((max(len(s) for s in sets), splitter, sets))
-    cands.sort(key=lambda item: -item[0])
-    for _, splitter, sets in cands:
-        if max(len(s) for s in sets) < need - 1:
-            continue
-        for ci in sorted(range(3), key=lambda i: -len(sets[i])):
-            if len(sets[ci]) < need - 1:
-                continue
-            child_triple = ([splitter, vertices[1], vertices[2]],
-                            [vertices[0], vertices[1], splitter],
-                            [vertices[0], vertices[2], splitter])[ci]
-            rest = _deep_chain_plan(portals_gno, child_triple, sets[ci],
-                                    need - 1, budget)
-            if rest is not None:
-                plan = {'splitter': splitter, 'child': ci}
-                _remember_chain(cache_key, plan)
-                return plan
-    return None
-
-
 class Field:
     """
     A container for fields.
     """
 
-    def __init__(self, vertices, exterior=False, depth=0,
-                 force_chain=False, zone_of=None):
+    def __init__(self, vertices, exterior=False, depth=0, zone_of=None):
         """
         Initialize a new Field object.
 
@@ -325,9 +245,6 @@ class Field:
             Nesting depth of this field inside the plan (the initial
             exterior field is depth 0, its children depth 1, ...).
             Only used by the multi-layer generation modes.
-          force_chain :: boolean
-            True for fields on the guaranteed nested chain of the
-            "perfect x-layer" mode.
           zone_of :: dict or None
             Optional mapping portal index -> soft zone id. Used to
             prefer splitter portals that share the zone of the
@@ -339,10 +256,6 @@ class Field:
         self.vertices = list(vertices)
         self.exterior = exterior
         self.depth = depth
-        # True only for the fields on the guaranteed nested chain of the
-        # "perfect x-layer" mode; their splits are planned so that the
-        # requested number of layers is actually reached.
-        self.force_chain = force_chain
         # optional soft zone constraint
         self.zone_of = zone_of or {}
         # storage for the fields contained within this one
@@ -440,14 +353,12 @@ class Field:
               'dual' :: interior portal closest to the edge opposite
                   the anchor, stacking fields on a shared edge
                   (dual-vertex multi-layer).
-              'triple'/'perfect' :: interior portal closest to the
-                  centroid, keeping the nested fields as equally
-                  spaced / "well-behaved" as possible.
+              'triple' :: interior portal closest to the centroid,
+                  keeping the nested fields equally spaced.
           max_depth :: integer or None
             Stop splitting once this nesting depth is reached. Fields
             deeper than this are left unfilled (their interior portals
-            are not linked); this is how the "perfect x-layer" mode
-            limits the number of layers.
+            are not linked).
 
         Returns: Nothing
         """
@@ -465,45 +376,14 @@ class Field:
         # Pick the splitter portal. With a soft zone constraint, prefer
         # interior portals that share the zone of this triangle.
         #
-        self.depth_shortfall = False
-        chain_child = None
         candidates = self._zone_candidates()
-        if (strategy == 'perfect' and max_depth is not None
-                and portals_gno is not None and self.force_chain):
-            #
-            # "Perfect x-layer" must actually reach x nested levels: search
-            # for a split whose deepest child can be split further until the
-            # requested depth is reached.
-            #
-            needed = max_depth - self.depth
-            plan = _deep_chain_plan(portals_gno, self.vertices,
-                                    self.contents, needed, [800])
-            if plan is not None and plan['splitter'] is not None:
-                self.splitter = plan['splitter']
-                chain_child = plan['child']
-            else:
-                #
-                # Geometry does not allow the requested number of layers.
-                # Fall back to the split that keeps the largest child, i.e.
-                # the deepest chain we can still get, and record the
-                # shortfall so the caller can surface a warning.
-                #
-                self.depth_shortfall = True
-                best, best_size = None, -1
-                for splitter in self.contents:
-                    sets = _child_sets(portals_gno, self.vertices,
-                                       splitter, self.contents)
-                    size = max(len(s) for s in sets)
-                    if size > best_size:
-                        best, best_size = splitter, size
-                self.splitter = best
-        elif strategy != 'maximize' and portals_gno is not None:
+        if strategy != 'maximize' and portals_gno is not None:
             v = portals_gno[self.vertices]
             if strategy == 'single':
                 target = v[0]
             elif strategy == 'dual':
                 target = 0.5 * (v[1] + v[2])
-            else:  # 'triple' / 'perfect' (and any unknown mode)
+            else:  # 'triple' (and any unknown mode)
                 target = v.mean(axis=0)
             dists = np.linalg.norm(portals_gno[candidates] - target,
                                    axis=1)
@@ -539,13 +419,6 @@ class Field:
                      exterior=False, depth=child_depth,
                      zone_of=self.zone_of)
         self.children = [fld0, fld1, fld2]
-        #
-        # Only the child that continues the guaranteed chain needs the
-        # expensive planned split; its siblings are split normally.
-        #
-        if chain_child is not None:
-            self.children[chain_child].force_chain = True
-
     def build_links(self, graph, portals_gno, strategy='maximize',
                     max_depth=None):
         """

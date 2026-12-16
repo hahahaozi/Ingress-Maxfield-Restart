@@ -199,7 +199,7 @@ docker run -d -p 8000:8000 -v maxfield-data:/app/data ingress-maxfield
 | GET | `/api/jobs/{id}/result` | 计划 JSON |
 | GET | `/api/jobs/{id}/files` | 输出文件列表 |
 | GET | `/api/jobs/{id}/files/{name}` | 下载单个文件 |
-| POST | `/api/assistant` | 自然语言 → 计算参数：`{"text": "用完美多重，3 个探员一起建"}` → `{params, explain, model}`；未配置模型返回 503 |
+| POST | `/api/assistant` | 自然语言 → 计算参数：`{"text": "用竹笋 4 重，3 个探员一起建"}` → `{params, explain, model}`；未配置模型返回 503 |
 | GET | `/api/assistant/config` | 当前大模型配置（不含 Key，只含 `configured` / `has_key` / `source` 等） |
 | POST | `/api/assistant/config` | 保存大模型配置（右上角 ⚙ 设置使用）：`{base_url, api_key, model, timeout}` |
 | DELETE | `/api/assistant/config` | 清除已保存的大模型配置（环境变量仍生效） |
@@ -215,11 +215,12 @@ docker run -d -p 8000:8000 -v maxfield-data:/app/data ingress-maxfield
   "max_route_solutions": 1000,   // 路由搜索解数
   "max_route_runtime": 60,       // 路由搜索时限（秒）
   "under_field_limit": 2000,     // 面下方 link 长度上限（米，0=关闭检测）
-  "mode": "maximize",            // maximize / single / dual / triple / perfect
-  "perfect_time_limit": 120,     // 仅 perfect 模式：全局求解时限（秒；旧 layers 字段已忽略）
+  "mode": "maximize",            // maximize / single / dual / triple / bamboo
+  "layers": 3,                   // 仅 bamboo：竹笋层数 3–6
+  "bamboo_time_limit": 120,      // 仅 bamboo：几何求解时限（秒）
   "zones_text": "",              // 可选「允许串区」：每行「区域名: portal 名, …」（软偏好，允许跨区）
   "zones_blocked_text": "",      // 可选「禁止串区」：每行「区域名: portal 名, …」（软提醒：施工顺序跨区计数）
-  "start_vertices": "",          // 可选指定顶点：按模式 1–3 个已知 portal 名（单顶点 1 / 双顶点 1–2 / 三顶点 1–3 / 最大化 3；完美多重不使用）
+  "start_vertices": "",          // 可选指定顶点：按模式 1–3 个已知 portal 名（单顶点 1 / 双顶点 1–2 / 三顶点 1–3 / 最大化 3；竹笋不使用）
     "output_csv": true,            // 生成 txt/csv
   "images": false,               // 生成 PNG 地图
   "step_plots": false            // 生成分帧图 + GIF（慢）
@@ -284,7 +285,7 @@ pip install httpx2   # starlette 1.10 的 TestClient 依赖 httpx2
 本仓库以 GNU General Public License v3.0-or-later 发布，见 `LICENSE.md`；
 作为衍生作品，本仓库（含前端与后端）不能改为 MIT 等更宽松的协议。
 
-## 10. 生成模式（单/双/三顶点、完美多重）
+## 10. 生成模式（单/双/三顶点、竹笋）
 
 左侧「生成模式」下拉在提交计划前选择，默认「当前定位最大化」（与原算法一致）。
 其余模式是对递归分裂（`Field.split`）加**分裂点选择策略**：
@@ -294,41 +295,38 @@ pip install httpx2   # starlette 1.10 的 TestClient 依赖 httpx2
 | 单顶点多重 | 分裂点从「距三角形一个顶点最近的 3 个内部 portal」中随机选 | 嵌套 field 沿该顶点共享顶点，形成顶点链 |
 | 双顶点多重 | 分裂点从「距对边中点最近的 3 个内部 portal」中随机选 | 子 field 共享一条边，形成边链（双层嵌套） |
 | 三顶点多重 | 分裂点从「距质心最近的 3 个内部 portal」中随机选 | 三层近似同构，嵌套方向居中 |
-| 完美多重 | 全局完美划分求解（参考 Nuullll/multi-field） | 每个内点恰与三个互邻顶点成场，每条 link 两侧各形成最大 field；确定性求解 |
+| 竹笋（完全多重） | 递归中心点细分（HCF，参考 Konano/Ingress-Field-Design） | 外层三角形内均匀覆盖 N 层 field（N=3–6）；按 8/24 出度与 2km under-field 规则定向 |
 
 > 单/双/三顶点模式取「最近 3 个之一随机」而不是固定取最近的一个：固定选择在高密度
 > Po 群（如 60 个随机点）下会因个别 splitter 收尾冲突触发大量全量重建，实测 dual 模式
 > 超过 60 s 仍未完成（v1.5.0 修复，详见 ROADMAP 目标 13）；随机池保留"靠近目标点切分"
 > 的语义，同时把单轮时间稳定在 0.2–4 s 量级。
 
-**完美多重的定义与实现**（v4.3，参考 [Nuullll/multi-field](https://github.com/Nuullll/multi-field)）：
+**竹笋（完全多重 / Homogeneous fields）的定义与实现**（v1.7.0）：
 
-- 完美划分：每个内点恰好与三个互为相邻的顶点相连，并位于这三个顶点组成的三角形内部；
-- 完美多重：按合法施工顺序依次建 link，每条 link 在左右两侧各形成最大 field（field 可重叠），
-  且施工过程中不能出现违规（link 起点不能落在已有 field 内、起点出度 ≤ 8，sbul 门户 ≤ 24）；
-- 实现位于 `server/maxfield/perfect.py`：凸包三角剖分 + 内点分配 + 递归选划分点（按质心最近）
-  + 按参考 `feasible_sequence` 生成合法施工序列（支持边必须按方向、父三角形外框边自动补齐）；
-  结果用 `build_perfect_plan` 直接构造图、link 顺序、field（每步模拟 Ingress 两侧最大 field），
-  并按队伍同行轮流分配探员；
-- 完美模式是**确定性全局求解**，不用随机搜索、`num_field_iterations`、`start_vertices`、区域约束；
-  47 个 Po 规模约需 20–30 秒（超时 `params.perfect_time_limit`，默认 120 秒）；
-- 求解失败时不会报 500：结果 `warnings` 写明「无法生成完美多重方案（...）；已改用「最大化」
-  模式生成」并继续计算；`stats.mode` 回显实际模式 `perfect` 或 `maximize`；
-- 其余单/双/三顶点模式仍是启发式模板：改变嵌套形状、共享顶点/边、link 顺序与 key 需求。
+- 结构：外层三角形 ABC 内取中心 portal P，连 PA/PB/PC 得到三个子三角形，按同法递归
+  细分到 N 层，使外层三角形内每处被 N 层 field 均匀覆盖；完全竹笋所需数量：
+  `portal = 3 + (3^(N-1)-1)/2`，`link = 3*(3^(N-1)+1)/2`，`field = (3^N-1)/2`
+  （3 重 7/15/13，4 重 16/42/40，5 重 43/123/121，6 重 124/366/364）；
+- 实现位于 `server/maxfield/bamboo.py`：从实际 portal 中搜索合法外层三角形与递归中心
+  （中心必须严格在子三角形内部），并为每条边选择施工起点，使普通 portal 起点 link ≤ 8
+  （带 SBUL ≤ 24），且起点位于已有 field 内时 link ≤ 2km（长边只能由外层顶点出发）；
+- 竹笋是确定性几何求解，不使用 `num_field_iterations`、`start_vertices`、区域约束；
+  找不到满足层数的结构时任务报错并说明原因（不降级）；`bamboo_time_limit` 默认 120 秒；
+- 单/双/三顶点模式仍是启发式模板：改变嵌套形状、共享顶点/边、link 顺序与 key 需求。
 
 **进度与 ETA**：任务运行中「概况」页显示状态、进度、已用时，以及按当前进度线性外推的
 「预计剩余时间」和「预计完成时间（本机时间）」，进度超过 1% 后才估算；进度按阶段映射（解析→场生成→路线→校验），ETA 仅供参考。
 
-API：`params.mode` ∈ `maximize` / `single` / `dual` / `triple` / `perfect`；
-`perfect` 可选 `params.perfect_time_limit`（秒，默认 120；旧 `layers` 参数保留兼容但已忽略）。
-结果 `stats.mode`、`stats.layers`（嵌套层数，按 field 质心被其它 field 包含的最大数量估算）
-与 `warnings` 回显实际模式与降级原因。
+API：`params.mode` ∈ `maximize` / `single` / `dual` / `triple` / `bamboo`；
+`bamboo` 必选 `params.layers`（3–6），可选 `params.bamboo_time_limit`（秒，默认 120）。
+结果 `stats.mode`、`stats.layers`（嵌套层数）与 `warnings` 回显实际模式与忽略项提示。
 
 ## 11. 路线图
 
 后继开发目标见 [ROADMAP.md](ROADMAP.md)：
 
-- 多重覆盖：单顶点多重、双顶点多重、三顶点多重、完美多重（3–6 重）；
+- 多重覆盖：单顶点多重、双顶点多重、三顶点多重、竹笋（3–6 重）；
 - 大模型接入：用自然语言描述需求（模式、key 约束、探员数等）生成计划；
 - 分步可视化 + GIF：按施工步骤播放（当前步只高亮 A-B / 当前三角形，未到的不显示），
   高对比离散配色、无渐变；支持导出按步 GIF。
@@ -392,7 +390,7 @@ export MAXFIELD_LLM_TIMEOUT="30"                              # 可选，秒
   `anthropic-version`），模型名照填（如 `deepseek-chat`）；
 - 密钥只在服务端使用，前端只拿到 `configured`、模型名与 `has_key`；
 - 未配置时 `POST /api/assistant` 返回 503，前端按钮禁用并提示去右上角 ⚙ 设置；
-- 模型输出要经过白名单校验：未知键丢弃，越界值返回 400，`mode != perfect` 时忽略 `layers`；
+- 模型输出要经过白名单校验：未知键丢弃，越界值返回 400，`mode != bamboo` 时忽略 `layers`；
 - 相关接口：`GET /api/assistant/config`、`POST /api/assistant/config`、`DELETE /api/assistant/config`。
 
 ### 设计取舍
@@ -442,35 +440,27 @@ export MAXFIELD_LLM_TIMEOUT="30"                              # 可选，秒
   （禁止串区方向的施工顺序移动数）是统计值。
 
 
-## 16. 指定顶点与完美多重率预估
+## 16. 指定顶点
 
 **指定顶点**（左栏「指定顶点」，所有模式生效）：按模式填入 **1–3 个已知 portal 名**（逗号/
 顿号/分号分隔均可，留空 = 自动选）：
 
 - 单顶点多重：恰好 1 个；双顶点多重：1–2 个；三顶点多重：1–3 个；
-- 最大化：恰好 3 个（或留空自动）；完美多重不使用指定顶点（留空即可，填了会忽略并提醒）。
+- 最大化：恰好 3 个（或留空自动）；竹笋不使用指定顶点（填了会忽略并提醒）。
 
 不足 3 个时，会在「离给定顶点质心最近的 40 个 portal」中按**面积最大**补全出剩余顶点，
 结果提醒里会写明自动补全了哪些 portal。第一个 field 以该三角形为顶点：其他模式作为第一个
-field；完美多重按全局完美划分自动求解，不受指定顶点影响。
+field；竹笋按几何递归自动求解，不受指定顶点影响。
 
 - 名字匹配按“精确名 → 唯一前缀”的顺序；重名时提示「有多个匹配的 portal，请写更完整的
   名字」，写不对会 400 并说明原因（数量不符合当前模式 / 未知名字 / 顶点重复 / 三点共线）；
-- 完美多重不使用指定顶点：填了会提示「完美多重按全局完美划分自动生成，不使用「指定顶点」；
-  已忽略。」，并由全局求解器决定全部 field；
+- 竹笋不使用指定顶点：填了会提示「竹笋按几何递归自动生成，不使用「指定顶点」；
+  已忽略。」，并由竹笋求解器决定全部 field；
 - 指定顶点会写进结果的 `meta.start_vertices`，并出现在提醒里；
 - 也可以 **Alt+点击地图上的 portal** 快速填入/取消（最多 3 个，鼠标移到 portal 上会有名称提示）。
 
-**完美多重率预估**（左栏 portal 列表下方的即时提示）：粘贴/导入 Po 后立刻按纯几何启发式
-估算「完美多重打满」的难易度：
-
-1. 在 Po 的凸包里找三点，使三角形面积最大（最外层三角形）；
-2. 取三角形质心，向三个顶点分别作射线，把平面分成三个扇区，统计每个扇区的 Po 数；
-3. 三区 Po 数越均衡（标准差越小），完美多重率越高。
-
-显示示例：`完美多重率预估 83%（高） · 三区 7 / 7 / 4 个 Po · 标准差 1.4`，等级分
-高（≥70%）/中（≥40%）/低三档。它只用于**开始前快速判断**，不参与正式计算；实际结果
-以计划跑完后的「嵌套层数」为准，两者不一致时以实际为准。
+~~完美多重率预估~~：随完美多重模式一并移除（v1.7.0）。竹笋的层数是结构约束而非概率
+预估，直接按 `layers` 生成，失败时返回明确原因。
 
 ## 17. 回头路软校验（路线图目标 5）
 

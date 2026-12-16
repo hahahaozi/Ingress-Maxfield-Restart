@@ -95,7 +95,7 @@
     single: '单顶点多重',
     dual: '双顶点多重',
     triple: '三顶点多重',
-    perfect: '完美多重',
+    bamboo: '竹笋',
   };
   const modeLabel = (mode) => MODE_LABELS[mode] || mode || '—';
 
@@ -2427,16 +2427,16 @@
   }
 
   function syncModeInputs() {
-    // 完美多重按目标嵌套层数（3–6）在等价完美划分中择优；其它模式不显示。
+    // 竹笋层数（3–6）仅竹笋模式显示；其它模式不显示。
     const mode = $('#mode').value || 'maximize';
     const wrap = $('#layers-wrap');
-    if (wrap) wrap.hidden = mode !== 'perfect';
-    // 完美多重是确定性划分求解，不跑启发式迭代。
+    if (wrap) wrap.hidden = mode !== 'bamboo';
+    // 竹笋是确定性几何求解，不跑启发式迭代。
     const it = $('#num_field_iterations');
     if (it) {
-      it.disabled = mode === 'perfect';
-      it.title = mode === 'perfect'
-        ? '完美多重为确定性求解，不使用迭代次数'
+      it.disabled = mode === 'bamboo';
+      it.title = mode === 'bamboo'
+        ? '竹笋为确定性几何求解，不使用迭代次数'
         : '';
     }
   }
@@ -2843,140 +2843,6 @@
       badge.classList.remove('clickable');
       badge.title = '';
     }
-    updatePerfectEstimate();
-  }
-
-  // --------------------------------------------- perfect multi-layer estimate
-  // Heuristic, computed locally on import/paste: pick the largest-area
-  // triangle among the portals' convex hull, split the plane by the three
-  // rays from its centroid, and score how balanced the portal counts are.
-  function convexHull(points) {
-    const pts = points.map((p) => [p.lon, p.lat])
-      .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-    const cross = (o, a, b) =>
-      (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-    const lower = [];
-    for (const p of pts) {
-      while (lower.length >= 2 &&
-             cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
-        lower.pop();
-      }
-      lower.push(p);
-    }
-    const upper = [];
-    for (let i = pts.length - 1; i >= 0; i -= 1) {
-      const p = pts[i];
-      while (upper.length >= 2 &&
-             cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
-        upper.pop();
-      }
-      upper.push(p);
-    }
-    lower.pop();
-    upper.pop();
-    return lower.concat(upper);
-  }
-
-  function maxAreaTriangle(points) {
-    let pts = points;
-    if (pts.length > 90) {
-      const step = Math.ceil(pts.length / 90);
-      pts = pts.filter((_, i) => i % step === 0);
-    }
-    let best = null;
-    let bestArea = 0;
-    for (let i = 0; i < pts.length - 2; i += 1) {
-      for (let j = i + 1; j < pts.length - 1; j += 1) {
-        for (let k = j + 1; k < pts.length; k += 1) {
-          const area = Math.abs(
-            (pts[j][0] - pts[i][0]) * (pts[k][1] - pts[i][1]) -
-            (pts[k][0] - pts[i][0]) * (pts[j][1] - pts[i][1]));
-          if (area > bestArea) {
-            bestArea = area;
-            best = [pts[i], pts[j], pts[k]];
-          }
-        }
-      }
-    }
-    return best;
-  }
-
-  function estimatePerfectRate(portals) {
-    if (!portals || portals.length < 3) return null;
-    const hull = convexHull(portals);
-    const tri = maxAreaTriangle(hull.length >= 3 ? hull : portals);
-    if (!tri) return null;
-    const [a, b, c] = tri;
-    const cx = (a[0] + b[0] + c[0]) / 3;
-    const cy = (a[1] + b[1] + c[1]) / 3;
-    const verts = [[a[0], a[1]], [b[0], b[1]], [c[0], c[1]]];
-    const baseAngle = Math.atan2(verts[0][1] - cy, verts[0][0] - cx);
-    const norm = (value) => {
-      let x = value - baseAngle;
-      while (x < 0) x += Math.PI * 2;
-      while (x >= Math.PI * 2) x -= Math.PI * 2;
-      return x;
-    };
-    const bounds = verts.map(
-      (p) => norm(Math.atan2(p[1] - cy, p[0] - cx))).sort(
-      (x, y) => x - y);
-    const counts = [0, 0, 0];
-    for (const p of portals) {
-      const v = norm(Math.atan2(p.lat - cy, p.lon - cx));
-      let sector = 2;
-      for (let s = 0; s < 2; s += 1) {
-        if (v < bounds[s + 1]) { sector = s; break; }
-      }
-      counts[sector] += 1;
-    }
-    const n = portals.length;
-    const mean = n / 3;
-    const variance = counts.reduce(
-      (sum, value) => sum + (value - mean) ** 2, 0) / 3;
-    const std = Math.sqrt(variance);
-    const cv = mean > 0 ? std / mean : 0;
-    const score = Math.max(0, Math.min(1, 1 - cv / Math.SQRT2));
-    const pct = Math.round(score * 100);
-    const level = pct >= 70 ? '高' : (pct >= 40 ? '中' : '低');
-    const nameOf = (lon, lat) => {
-      const hit = portals.find(
-        (p) => Math.abs(p.lon - lon) < 1e-9 && Math.abs(p.lat - lat) < 1e-9);
-      return hit ? hit.name : `${lon.toFixed(5)},${lat.toFixed(5)}`;
-    };
-    return {
-      pct,
-      level,
-      counts,
-      std,
-      vertices: verts.map((p) => nameOf(p[0], p[1])),
-    };
-  }
-
-  function recommendMode(est) {
-    // 预估越高，越推荐嵌套更深的模式；仅提示，不改当前下拉框。
-    if (est.pct >= 80) return '完美多重';
-    if (est.pct >= 60) return '三顶点多重';
-    if (est.pct >= 40) return '双顶点多重';
-    return '单顶点多重';
-  }
-
-  function updatePerfectEstimate() {
-    const box = $('#perfect-est');
-    if (!box) return;
-    const est = estimatePerfectRate(state.portals);
-    if (!est) { box.hidden = true; return; }
-    box.hidden = false;
-    const dot = $('#est-dot');
-    dot.classList.toggle('mid', est.level === '中');
-    dot.classList.toggle('low', est.level === '低');
-    $('#est-text').textContent =
-      `完美多重率预估 ${est.pct}%（${est.level}） · 三区 ${est.counts.join(' / ')} 个 Po · 标准差 ${est.std.toFixed(1)}`;
-    const recoEl = $('#est-reco');
-    if (recoEl) {
-      recoEl.hidden = false;
-      recoEl.textContent = `推荐：${recommendMode(est)}`;
-    }
-    box.title = `最外三角形顶点：${est.vertices.join('、')}（几何启发式，仅供参考）`;
   }
 
   function updateEmptyHint() {
@@ -3013,11 +2879,11 @@
     }
     const params = collectParams();
     if (!(params.num_agents >= 1)) { showError('探员数量至少为 1'); return; }
-    // 指定顶点的数量按模式校验（单顶点 1、双顶点 1–2、三顶点 1–3、完美/最大化 3；留空自动）。
+    // 指定顶点的数量按模式校验（单顶点 1、双顶点 1–2、三顶点 1–3、最大化 3；竹笋不使用）。
     const sv = (params.start_vertices || '').split(/[,，、;；\n]+/).map(s => s.trim()).filter(Boolean);
-    const svLimits = { single: [1, 1], dual: [1, 2], triple: [1, 3], perfect: [0, 3], maximize: [3, 3] };
-    const svLabel = { single: '单顶点多重', dual: '双顶点多重', triple: '三顶点多重', perfect: '完美多重', maximize: '最大化模式' };
-    if (params.mode === 'perfect') sv.length = 0; // 完美模式不使用指定顶点
+    const svLimits = { single: [1, 1], dual: [1, 2], triple: [1, 3], bamboo: [0, 3], maximize: [3, 3] };
+    const svLabel = { single: '单顶点多重', dual: '双顶点多重', triple: '三顶点多重', bamboo: '竹笋', maximize: '最大化模式' };
+    if (params.mode === 'bamboo') sv.length = 0; // 竹笋模式不使用指定顶点
     if (sv.length) {
       const lim = svLimits[params.mode] || [3, 3];
       if (sv.length < lim[0] || sv.length > lim[1]) {
@@ -3264,8 +3130,8 @@
           : '未填禁止串区时为 —' },
       { k: '生成模式',
         v: modeLabel(s.mode),
-        d: s.mode === 'perfect'
-          ? '完美划分（Nuullll/multi-field 定义）：内点恰与三个互邻顶点成场，按合法顺序施工'
+        d: s.mode === 'bamboo'
+          ? '完全多重（竹笋）：外层三角形内递归中心点细分，均匀覆盖 N 层 field'
           : (s.mode === 'maximize' ? '随机搜索，AP 优先' : '多重启发式模板') },
       { k: '嵌套层数', v: s.layers ? fmtInt(s.layers) : '—', d: 'field 嵌套的最大层数' },
       { k: '建场段数', v: s.build_segments ? fmtInt(s.build_segments) : '—',
