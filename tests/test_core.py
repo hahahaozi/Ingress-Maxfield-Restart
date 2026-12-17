@@ -325,6 +325,45 @@ class PlanBuildTest(unittest.TestCase):
             self.assertEqual(row['remaining'], 0)
         self.assertTrue(all(len(items) == 0 for items in result['agent_keys']))
 
+    def test_theoretical_out_limit_40_and_sbul_usage(self):
+        import networkx as nx
+        from server.maxfield import field as field_module
+        self.assertEqual(field_module._OUTGOING_LIMIT, 40)
+        g = nx.DiGraph()
+        g.add_node(0, sbul=False)
+        for k in range(1, 41):
+            g.add_node(k, sbul=False)
+            g.add_edge(0, k)
+        # 40 outgoing links already used -> cannot add more, regardless of sbul flag
+        self.assertFalse(field_module.can_add_outbound(g, 0))
+        g.remove_edge(0, 1)
+        self.assertTrue(field_module.can_add_outbound(g, 0))
+        g.nodes[0]['sbul'] = True
+        # design stage: sbul input flag does not lower/raise the 40 theoretical cap
+        self.assertTrue(field_module.can_add_outbound(g, 0))
+
+        params = {
+            'mode': 'bamboo',
+            'layers': 4,
+            'num_agents': 1,
+            'num_cpus': 1,
+            'output_csv': False,
+            'images': False,
+            'step_plots': False,
+            'bamboo_time_limit': 30,
+        }
+        result = run(self._bamboo_text(4), params)
+        for portal in result['portals']:
+            out = int(portal['out_degree'])
+            expected = min(4, max(0, (out - 8 + 7) // 8))
+            self.assertEqual(portal['sbul_used'], expected)
+        for row in result['key_prep']:
+            portal = result['portals'][row['portal']]
+            self.assertEqual(row['out_degree'], portal['out_degree'])
+            self.assertEqual(row['sbul_used'], portal['sbul_used'])
+        self.assertEqual(result['stats']['sbul_total'],
+                         sum(p['sbul_used'] for p in result['portals']))
+
     def test_small_plan_is_consistent_and_json_safe(self):
         params = {
             'num_agents': 2,

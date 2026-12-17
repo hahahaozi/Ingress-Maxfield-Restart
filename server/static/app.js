@@ -2845,6 +2845,148 @@
       badge.classList.remove('clickable');
       badge.title = '';
     }
+    updateModeEstimate();
+  }
+
+  // --------------------------------------------- geometry balance estimate
+  // Heuristic, computed locally on import/paste: pick the largest-area
+  // triangle among the portals' convex hull, split the plane by the three
+  // rays from its centroid, and score how balanced the portal counts are.
+  function convexHull(points) {
+    const pts = points.map((p) => [p.lon, p.lat])
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const cross = (o, a, b) =>
+      (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lower = [];
+    for (const p of pts) {
+      while (lower.length >= 2 &&
+        cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
+        lower.pop();
+      }
+      lower.push(p);
+    }
+    const upper = [];
+    for (let i = pts.length - 1; i >= 0; i -= 1) {
+      const p = pts[i];
+      while (upper.length >= 2 &&
+        cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
+        upper.pop();
+      }
+      upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    return lower.concat(upper);
+  }
+
+  function maxAreaTriangle(points) {
+    let pts = points;
+    if (pts.length > 90) {
+      const step = Math.ceil(pts.length / 90);
+      pts = pts.filter((_, i) => i % step === 0);
+    }
+    let best = null;
+    let bestArea = 0;
+    for (let i = 0; i < pts.length - 2; i += 1) {
+      for (let j = i + 1; j < pts.length - 1; j += 1) {
+        for (let k = j + 1; k < pts.length; k += 1) {
+          const area = Math.abs(
+            (pts[j][0] - pts[i][0]) * (pts[k][1] - pts[i][1]) -
+            (pts[k][0] - pts[i][0]) * (pts[j][1] - pts[i][1]));
+          if (area > bestArea) {
+            bestArea = area;
+            best = [pts[i], pts[j], pts[k]];
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  function estimateGeometry(portals) {
+    if (!portals || portals.length < 3) return null;
+    const hull = convexHull(portals);
+    const tri = maxAreaTriangle(hull.length >= 3 ? hull : portals);
+    if (!tri) return null;
+    const [a, b, c] = tri;
+    const cx = (a[0] + b[0] + c[0]) / 3;
+    const cy = (a[1] + b[1] + c[1]) / 3;
+    const verts = [[a[0], a[1]], [b[0], b[1]], [c[0], c[1]]];
+    const baseAngle = Math.atan2(verts[0][1] - cy, verts[0][0] - cx);
+    const norm = (value) => {
+      let x = value - baseAngle;
+      while (x < 0) x += Math.PI * 2;
+      while (x >= Math.PI * 2) x -= Math.PI * 2;
+      return x;
+    };
+    const bounds = verts.map(
+      (p) => norm(Math.atan2(p[1] - cy, p[0] - cx))).sort(
+      (x, y) => x - y);
+    const counts = [0, 0, 0];
+    for (const p of portals) {
+      const v = norm(Math.atan2(p.lat - cy, p.lon - cx));
+      let sector = 2;
+      for (let s = 0; s < 2; s += 1) {
+        if (v < bounds[s + 1]) { sector = s; break; }
+      }
+      counts[sector] += 1;
+    }
+    const n = portals.length;
+    const mean = n / 3;
+    const variance = counts.reduce(
+      (sum, value) => sum + (value - mean) ** 2, 0) / 3;
+    const std = Math.sqrt(variance);
+    const cv = mean > 0 ? std / mean : 0;
+    const score = Math.max(0, Math.min(1, 1 - cv / Math.SQRT2));
+    const pct = Math.round(score * 100);
+    const level = pct >= 70 ? '高' : (pct >= 40 ? '中' : '低');
+    const nameOf = (lon, lat) => {
+      const hit = portals.find(
+        (p) => Math.abs(p.lon - lon) < 1e-9 && Math.abs(p.lat - lat) < 1e-9);
+      return hit ? hit.name : `${lon.toFixed(5)},${lat.toFixed(5)}`;
+    };
+    return {
+      pct, level, counts, std, n,
+      vertices: verts.map((p) => nameOf(p[0], p[1])),
+    };
+  }
+
+  function maxBambooLayer(n) {
+    const need = { 3: 7, 4: 16, 5: 43, 6: 124, 7: 367 };
+    let best = 0;
+    for (const layer of [3, 4, 5, 6, 7]) {
+      if (n >= need[layer]) best = layer;
+    }
+    return best;
+  }
+
+  function recommendMode(est) {
+    // 均衡度越高，越推荐嵌套更深的模式；仅提示，不改当前下拉框。
+    if (est.pct >= 80 && est.n >= 7) return '竹笋（完全多重）';
+    if (est.pct >= 60) return '三顶点多重';
+    if (est.pct >= 40) return '双顶点多重';
+    return '单顶点多重';
+  }
+
+  function updateModeEstimate() {
+    const box = $('#mode-est');
+    if (!box) return;
+    const est = estimateGeometry(state.portals);
+    if (!est) { box.hidden = true; return; }
+    box.hidden = false;
+    const dot = $('#est-dot');
+    dot.classList.toggle('mid', est.level === '中');
+    dot.classList.toggle('low', est.level === '低');
+    const maxLayer = maxBambooLayer(est.n);
+    $('#est-text').textContent =
+      `几何均衡度 ${est.pct}%（${est.level}） · 三区 ${est.counts.join(' / ')} 个 Po · 标准差 ${est.std.toFixed(1)}`
+      + (maxLayer ? ` · 竹笋可支撑 ${maxLayer} 重` : '');
+    const recoEl = $('#est-reco');
+    if (recoEl) {
+      recoEl.hidden = false;
+      recoEl.textContent = `推荐：${recommendMode(est)}`;
+    }
+    box.title = `最外三角形顶点：${est.vertices.join('、')}；三区 Po 数量标准差越小越均衡（几何启发式，仅供参考）`;
   }
 
   function updateEmptyHint() {
@@ -3121,6 +3263,8 @@
             : '按路线分段：每名探员负责连续一段')
           : '同时施工的探员' },
       { k: '最多需 key', v: fmtInt(s.max_keys), d: '单个 portal 最多需要的 key' },
+      { k: 'SBUL 总数', v: s.sbul_total != null ? fmtInt(s.sbul_total) : '—',
+        d: '理论所需 SBUL 总数（每 portal 最多 4 个，出度 8/16/24/32/40）' },
       { k: 'Field 下 link', v: fmtInt(s.under_field_links), cls: s.under_field_violations ? 'bad' : 'ok',
         d: `超过 ${fmtMeters(result.meta.params.under_field_limit || 0)} 的 ${fmtInt(s.under_field_violations)} 条` },
       { k: '跨区 link', v: s.cross_zone_links ? fmtInt(s.cross_zone_links) : '—',
@@ -3239,7 +3383,9 @@
         const n = m.get(k.portal) || 0;
         return `<td class="${n ? 'k-keys' : 'muted'}">${n ? fmtInt(n) : '—'}</td>`;
       }).join('');
-      return `<tr><td>${esc(k.name)}</td><td class="${k.more_keys ? 'k-keys' : 'muted'}">${k.more_keys ? 'MoreKeys' : '—'}</td><td>${fmtInt(k.needed)}</td><td>${fmtInt(k.have)}</td>`
+      return `<tr><td>${esc(k.name)}</td><td class="${k.more_keys ? 'k-keys' : 'muted'}">${k.more_keys ? 'MoreKeys' : '—'}</td>`
+        + `<td class="${k.sbul_used ? 'k-keys' : 'muted'}" title="出度 ${k.out_degree || 0}：${k.sbul_used ? `需 ${k.sbul_used} 个 SBUL` : '8 出度内，不需要 SBUL'}">${fmtInt(k.sbul_used || 0)}</td>`
+        + `<td>${fmtInt(k.needed)}</td><td>${fmtInt(k.have)}</td>`
         + `<td class="${k.remaining ? 'warn' : 'muted'}">${fmtInt(k.remaining)}</td>${cells}</tr>`;
     }).join('');
     const totals = perAgent.map((m) => {
@@ -3247,6 +3393,8 @@
       m.forEach((v) => { sum += v; });
       return `<td>${fmtInt(sum)}</td>`;
     }).join('');
+    const sbulTotal = fmtInt(result.key_prep.reduce(
+      (sum, k) => sum + (k.sbul_used || 0), 0));
     let html = `
       <h3 class="block" style="margin-top:0">起点 portal（先出 link）</h3>
       ${chips(result.ownership.outgoing, 'out')}
@@ -3254,11 +3402,12 @@
       ${chips(result.ownership.incoming, 'in')}
       <h3 class="block">key 准备（按 portal，多人协作按探员分列）</h3>
       <div class="table-wrap"><table class="grid">
-        <thead><tr><th>portal</th><th>MoreKeys</th><th>需要</th><th>现有</th><th>待准备</th>${agentHeads}</tr></thead>
+        <thead><tr><th>portal</th><th>MoreKeys</th><th title="理论所需 SBUL 数量（每 portal 最多 4 个）">SBUL</th><th>需要</th><th>现有</th><th>待准备</th>${agentHeads}</tr></thead>
         <tbody>${rows}
-          <tr class="total-row"><td>合计</td><td></td><td></td><td></td><td></td>${totals}</tr>
+          <tr class="total-row"><td>合计</td><td></td><td>${sbulTotal}</td><td></td><td></td><td></td>${totals}</tr>
         </tbody>
       </table></div>
+      <p class="muted small">SBUL = 该 portal 理论所需 SBUL 数量（每 portal 最多 4 个）：出度 1–8 不用，9–16 需 1 个，17–24 需 2 个，25–32 需 3 个，33–40 需 4 个。设计阶段统一按理论最大值 40 出度计算。</p>
       <p class="muted small">MoreKeys（输入里写 <code>mk</code>）表示多人共享 key 池：该 portal 的 key 视为已备足，不计入「待准备」和单个探员的携带清单。</p>
       <h3 class="block">各探员负责携带的 key</h3>`;
     if (!result.agent_keys.length) html += '<p class="muted small">无</p>';

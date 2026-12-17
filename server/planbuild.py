@@ -672,8 +672,13 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
     #
     # Portals
     #
+    def _sbul_used(out_degree):
+        """理论所需 SBUL 数：基础 8 出度，每个 SBUL +8，最多 4 个（40 出度）。"""
+        return min(4, max(0, (int(out_degree) - 8 + 7) // 8))
+
     portals = []
     for i, portal in enumerate(plan.portals):
+        out_degree = _as_int(graph.out_degree(i))
         portals.append({
             'i': i,
             'name': portal['name'],
@@ -685,6 +690,8 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
             'sbul': bool(portal['sbul']),
             'more_keys': bool(portal.get('more_keys')),
             'in_degree': _as_int(graph.in_degree(i)),
+            'out_degree': out_degree,
+            'sbul_used': _sbul_used(out_degree),
         })
     #
     # Agent assignments
@@ -720,6 +727,7 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
     key_prep = []
     for i, portal in enumerate(plan.portals):
         needed = _as_int(graph.in_degree(i))
+        out_degree = _as_int(graph.out_degree(i))
         have = _as_int(portal['keys'])
         more_keys = bool(portal.get('more_keys'))
         key_prep.append({
@@ -728,6 +736,8 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
             'needed': needed,
             'have': have,
             'more_keys': more_keys,
+            'out_degree': out_degree,
+            'sbul_used': _sbul_used(out_degree),
             # MoreKeys 视为多人共享 key 池：key 已备足，不再计入待准备。
             'remaining': 0 if more_keys else max(0, needed - have),
         })
@@ -873,6 +883,8 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
         'ap_links': ap_links,
         'ap_fields': ap_fields,
         'max_keys': _as_int(graph.max_keys),
+        'sbul_total': sum(_sbul_used(graph.out_degree(i))
+                          for i in range(len(plan.portals))),
         'build_time_s': build_time,
         'single_agent_length_m': _as_float(single_walk),
         'under_field_links': sum(1 for link in links

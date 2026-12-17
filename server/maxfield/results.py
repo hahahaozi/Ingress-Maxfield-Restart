@@ -238,23 +238,28 @@ class Results:
             fout.write('Needed = total keys required\n')
             fout.write('Have = keys in inventory\n')
             fout.write('Remaining = keys necessary to farm\n')
+            fout.write('SBUL = SBULs required for this portal (max 4; '
+                       'base 8 outgoing links, +8 per SBUL)\n')
             fout.write('# = portal number on portal map\n')
             fout.write('Name = portal name in portal file\n\n')
-            fout.write('Needed ; Have ; Remaining ; Name\n')
+            fout.write('Needed ; Have ; Remaining ; SBUL ; Name\n')
             if self.output_csv:
-                fout_csv.write('KeysNeeded, KeysHave, KeysRemaining, PortalName\n')
+                fout_csv.write('KeysNeeded, KeysHave, KeysRemaining, '
+                               'SBULUsed, PortalName\n')
             #for i in self.name_order:
             for i in range(len(self.plan.portals)):
                 needed = self.plan.graph.in_degree(i)
                 have = self.plan.portals[i]['keys']
                 remaining = np.max([0, needed-have])
+                out_degree = int(self.plan.graph.out_degree(i))
+                sbul_used = min(4, max(0, (out_degree - 8 + 7) // 8))
                 #fout.write(
                 #    '{0:>6d} ; {1:>4d} ; {2:>9d} ; {3:>3d} : {4}\n'.
                 #    format(needed, have, remaining, self.pos_order[i],
                 #           self.plan.portals[i]['name']))
                 fout.write(
-                    '{0:>6d} ; {1:>4d} ; {2:>9d} ; {3}\n'.
-                    format(needed, have, remaining,
+                    '{0:>6d} ; {1:>4d} ; {2:>9d} ; {3:>4d} ; {4}\n'.
+                    format(needed, have, remaining, sbul_used,
                            self.plan.portals[i]['name']))
                 if self.output_csv:
                     #fout_csv.write(
@@ -262,8 +267,8 @@ class Results:
                     #    format(needed, have, remaining, self.pos_order[i],
                     #           self.plan.portals[i]['name']))
                     fout_csv.write(
-                        '{0}, {1}, {2}, {3}\n'.
-                        format(needed, have, remaining,
+                        '{0}, {1}, {2}, {3}, {4}\n'.
+                        format(needed, have, remaining, sbul_used,
                                self.plan.portals[i]['name']))
         if self.verbose:
             print("File saved to: {0}".format(fname))

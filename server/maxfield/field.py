@@ -28,8 +28,8 @@ January 2020 - A complete re-write of original Ingress Maxfield.
 import itertools
 import numpy as np
 
-_OUTGOING_LIMIT = 8
-_OUTGOING_LIMIT_SBUL = 24  # assume deployed with two SBULs
+# 设计模式按理论最大计算：每个 portal 可装最多 4 个 SBUL，即 40 条出站 link。
+_OUTGOING_LIMIT = 40
 
 
 class DeadendError(Exception):
@@ -56,10 +56,7 @@ def can_add_outbound(graph, portal):
       can_add :: boolean
         True if we can add another outgoing link from portal
     """
-    max_out = _OUTGOING_LIMIT
-    if graph.nodes[portal]['sbul']:
-        max_out = _OUTGOING_LIMIT_SBUL
-    return graph.out_degree(portal) < max_out
+    return graph.out_degree(portal) < _OUTGOING_LIMIT
 
 
 def _orient(a, b, c):

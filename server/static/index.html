@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ingress Maxfield · 计划生成器</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpolygon points='32,4 60,32 32,60 4,32' fill='none' stroke='%237c5cff' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23ff6ec7'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css?v=26">
+<link rel="stylesheet" href="/static/style.css?v=27">
 </head>
 <body>
 <header class="topbar">
@@ -26,10 +26,10 @@
     <form id="plan-form" autocomplete="off">
       <div class="field" id="portal-field">
         <label for="portals">Portal 列表
-          <span class="hint">每一行一个 <code>pll=纬度,经度</code>，可带 <code>keys=数量</code>、<code>sbul</code>、<code>mk</code>（MoreKeys 共享 key）；也可以直接上传文件（CSV / TXT）</span>
+          <span class="hint">每一行一个 <code>pll=纬度,经度</code>，可带 <code>keys=数量</code>、<code>mk</code>（MoreKeys 共享 key）；也可以直接上传文件（CSV / TXT）</span>
         </label>
         <textarea id="portals" spellcheck="false" wrap="off"
-placeholder="pll=25.0330,121.5654; keys=2; sbul; mk
+placeholder="pll=25.0330,121.5654; keys=2; mk
 pll=25.0478,121.5319
 pll=25.0330,121.5049; keys=1
 pll=24.9936,121.5200"></textarea>
@@ -44,6 +44,13 @@ pll=24.9936,121.5200"></textarea>
           </span>
         </div>
         <div id="portal-warnings" class="warnings-box" hidden></div>
+        <div id="mode-est" class="est" hidden>
+          <span class="est-dot" id="est-dot"></span>
+          <div class="est-lines">
+            <span class="est-reco" id="est-reco"></span>
+            <span class="est-text" id="est-text"></span>
+          </div>
+        </div>
       </div>
 
       <div class="assistant">
@@ -62,7 +69,7 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
 
       <fieldset class="params">
         <legend>计算参数</legend>
-        <label class="span2">生成模式<span class="tip" tabindex="0" aria-label="模式说明">!<span class="tip-body">当前定位最大化：经典 Maxfield 随机搜索，AP 优先（默认）。<br><br>多重模式会引导 field 分裂时的“插入 portal”选择：<br>· 单顶点多重：优先在共享顶点附近插入，形成单顶点嵌套；<br>· 双顶点多重：优先在对面边附近插入，形成共享边的嵌套；<br>· 三顶点多重：优先插在面形心附近，三层嵌套更均衡；<br>· 竹笋：选外层三角形后递归取中心点连三顶点，把子三角形继续细分，使外层三角形内均匀覆盖 N 层 field（N 可选 3–7 重或「最大」，见下方「竹笋 几重」）；每 portal 出度上限 40，长边只能由外层顶点出发并遵守 2km under-field 规则，不使用指定顶点与区域约束。</span></span>
+        <label class="span2">生成模式<span class="tip" tabindex="0" aria-label="模式说明">!<span class="tip-body">当前定位最大化：经典 Maxfield 随机搜索，AP 优先（默认）。<br><br>设计阶段按理论最大值计算：每个 portal 最多 4 个 SBUL（40 条出站 link），结果会输出每个 portal 所需 SBUL 数量。<br><br>多重模式会引导 field 分裂时的“插入 portal”选择：<br>· 单顶点多重：优先在共享顶点附近插入，形成单顶点嵌套；<br>· 双顶点多重：优先在对面边附近插入，形成共享边的嵌套；<br>· 三顶点多重：优先插在面形心附近，三层嵌套更均衡；<br>· 竹笋：选外层三角形后递归取中心点连三顶点，把子三角形继续细分，使外层三角形内均匀覆盖 N 层 field（N 可选 3–7 重或「最大」，见下方「竹笋 几重」）；长边只能由外层顶点出发并遵守 2km under-field 规则，不使用指定顶点与区域约束。</span></span>
           <select id="mode">
             <option value="maximize">当前定位最大化</option>
             <option value="single">单顶点多重</option>
@@ -351,6 +358,6 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
   </div>
 </div>
 
-<script src="/static/app.js?v=56"></script>
+<script src="/static/app.js?v=57"></script>
 </body>
 </html>
