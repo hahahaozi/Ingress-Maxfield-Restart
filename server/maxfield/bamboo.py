@@ -52,6 +52,18 @@ _OUTGOING_LIMIT = 40
 _MIN_LAYER = 3
 _MAX_LAYER = 7
 _EPS = 1e-12
+# 全量位集 DP 是 O(n^3)/层的 Python 循环；点数达到几百时会先在 DP 层超时。
+# 超过该阈值改用快速几何回溯搜索（不枚举所有三元组），仍按「先用小面积
+# 外层三角形」的顺序找可行方案。
+_DP_PORTAL_LIMIT = 200
+
+
+def _emit_progress(progress, frac, message):
+    if progress is not None:
+        try:
+            progress(max(0.0, min(1.0, float(frac))), message)
+        except Exception:
+            pass
 
 
 class BambooError(ValueError):
@@ -166,7 +178,7 @@ def _has_level(B, a, b, c):
     return bool((B[i][j] >> k) & 1)
 
 
-def _dp_levels(left, x, y, n, max_layer, deadline):
+def _dp_levels(left, x, y, n, max_layer, deadline, progress=None):
     """Reference-HCF style layer DP using bitsets.
 
     levels[k][i][j] (i < j) stores bitset of portals p such that the
@@ -184,7 +196,14 @@ def _dp_levels(left, x, y, n, max_layer, deadline):
     bits = [1 << i for i in range(n)]
     xa_arr = x
     ya_arr = y
+    total_layers = max(1, max_layer - 1)
+    pair_total = max(1, (n - 2) * (n - 1) // 2)
+    last_report = 0.0
     for layer in range(2, max_layer + 1):
+        if progress is not None:
+            progress((layer - 2) / float(total_layers),
+                     '竹笋层数 DP：第 {0}/{1} 层'.format(layer, max_layer))
+        pair_done = 0
         prev = B
         cur = [[0] * n for _ in range(n)]
         need_inside = _need_inner(layer)
@@ -227,10 +246,18 @@ def _dp_levels(left, x, y, n, max_layer, deadline):
                         Ca[c] |= bits[b]
                         Cb[c] |= bits[a]
                         true_count += 1
+            pair_done += max(0, n - 2 - a)
+            if progress is not None and time.time() - last_report >= 0.2:
+                frac = ((layer - 2) + pair_done / float(pair_total)) / float(total_layers)
+                progress(min(1.0, max(0.0, frac)),
+                         '竹笋层数 DP：第 {0}/{1} 层'.format(layer, max_layer))
+                last_report = time.time()
         levels.append(cur)
         B = cur
         if true_count == 0:
             break
+    if progress is not None:
+        progress(1.0, '竹笋层数 DP：完成')
     return levels, len(levels) - 1
 
 
@@ -357,6 +384,226 @@ def _build_tree(points, x, y, left, levels, dist, verts, depth, outer_set,
         if ok:
             return _Node(verts, p, child_nodes)
     failures.add(key)
+    return None
+
+
+def _heuristic_inside(left, x, y, inside_cache, a, b, c):
+    key = tuple(sorted((a, b, c)))
+    bits = inside_cache.get(key)
+    if bits is None:
+        bits = _inside_bits(left, x, y, a, b, c)
+        inside_cache[key] = bits
+    return bits
+
+
+def _build_tree_heuristic(points, x, y, left, verts, depth, failures,
+                          deadline, state, inside_cache):
+    """Fast recursive bamboo search without the O(n^3) layer DP.
+
+    For large portal sets (hundreds/thousands), the full triple-enumeration
+    DP cannot finish in a reasonable time.  This builder only looks at
+    portals strictly inside the current triangle and backtracks with a
+    failure memo, keeping the same balanced-centre ordering as the DP path.
+    """
+    if depth <= 1:
+        return _Node(verts)
+    state['calls'] += 1
+    if (state['calls'] & 63) == 0:
+        if time.time() > deadline:
+            raise TimeoutError('竹笋几何搜索超时')
+        tick = state.get('tick')
+        if tick is not None:
+            tick()
+    key = (tuple(sorted(verts)), int(depth))
+    if key in failures:
+        return None
+    a, b, c = verts
+    cand = _heuristic_inside(left, x, y, inside_cache, a, b, c)
+    if cand.bit_count() < _need_inner(depth):
+        failures.add(key)
+        return None
+    ax, ay = x[a], y[a]
+    bx, by = x[b], y[b]
+    cx, cy = x[c], y[c]
+    items = []
+    bits = cand
+    while bits:
+        low = bits & -bits
+        p = low.bit_length() - 1
+        bits ^= low
+        px, py = x[p], y[p]
+        s1 = abs((bx - ax) * (py - ay) - (by - ay) * (px - ax))
+        s2 = abs((cx - bx) * (py - by) - (cy - by) * (px - bx))
+        s3 = abs((ax - cx) * (py - cy) - (ay - cy) * (px - cx))
+        score = (-min(s1, s2, s3), max(s1, s2, s3), p)
+        items.append((score, p))
+    if not items:
+        failures.add(key)
+        return None
+    items.sort(key=lambda it: it[0])
+    for _, p in items:
+        child_nodes = []
+        ok = True
+        for child in ((a, b, p), (b, c, p), (c, a, p)):
+            node = _build_tree_heuristic(
+                points, x, y, left, child, depth - 1, failures,
+                deadline, state, inside_cache)
+            if node is None:
+                ok = False
+                break
+            child_nodes.append(node)
+        if ok:
+            return _Node(verts, p, child_nodes)
+    failures.add(key)
+    return None
+
+
+def _largest_triangle_candidate(x, y):
+    """A large-area fallback outer triangle for the fast-search path."""
+    n = len(x)
+    if n < 3:
+        return None
+    pts = np.column_stack((x, y))
+    diff = pts[:, None, :] - pts[None, :, :]
+    d2 = diff[..., 0] * diff[..., 0] + diff[..., 1] * diff[..., 1]
+    i, j = np.unravel_index(int(np.argmax(d2)), d2.shape)
+    cross = ((x[j] - x[i]) * (y - y[i]) -
+             (y[j] - y[i]) * (x - x[i]))
+    k = int(np.argmax(np.abs(cross)))
+    if abs(float(cross[k])) <= _EPS:
+        return None
+    return tuple(sorted((int(i), int(j), int(k))))
+
+
+def _heuristic_root_candidates(left, x, y, n, layer, seed,
+                               forced_tri=None, fallback_tri=None,
+                               max_candidates=160):
+    """Sample valid-area outer triangles, smallest-area first."""
+    if forced_tri is not None:
+        return [tuple(forced_tri)]
+    need = _need_inner(layer)
+    rng = random.Random(seed + 7919 * layer)
+    valid = []
+    seen = set()
+    tries = 0
+    max_tries = min(9000, max(900, n * 12))
+    while tries < max_tries and len(valid) < max_candidates:
+        tries += 1
+        a, b, c = sorted(rng.sample(range(n), 3))
+        tri = (a, b, c)
+        if tri in seen:
+            continue
+        seen.add(tri)
+        cross = ((x[b] - x[a]) * (y[c] - y[a]) -
+                 (y[b] - y[a]) * (x[c] - x[a]))
+        if abs(cross) <= _EPS:
+            continue
+        bits = _inside_bits(left, x, y, a, b, c)
+        if bits.bit_count() >= need:
+            valid.append((abs(cross) * 0.5, tri))
+    valid.sort(key=lambda it: it[0])
+    out = [tri for _, tri in valid]
+    if fallback_tri is not None and tuple(fallback_tri) not in out:
+        out.append(tuple(fallback_tri))
+    return out
+
+
+def _plan_bamboo_heuristic(points, x, y, left, dist, layers, forced_tri,
+                           limit, sbul, seed, deadline, out_limit,
+                           progress=None):
+    """Large-portal-set bamboo planner (targeted recursive search)."""
+    explicit = layers if isinstance(layers, int) else None
+    targets = ([explicit] if explicit is not None
+               else list(range(_MAX_LAYER, _MIN_LAYER - 1, -1)))
+    fallback_tri = (None if forced_tri is not None
+                    else _largest_triangle_candidate(x, y))
+    t_start = time.time()
+    total_span = max(1.0, deadline - t_start)
+    state = {'calls': 0, 'tick': None}
+    last_tick = [0.0]
+
+    def _try_root(tri, root_deadline, inside_cache, target):
+        outer_set = set(tri)
+        failures = set()
+        try:
+            root = _build_tree_heuristic(
+                points, x, y, left, tri, target, failures,
+                root_deadline, state, inside_cache)
+        except TimeoutError:
+            return None
+        if root is None:
+            return None
+        try:
+            return _build_plan_info(points, dist, root, tri, outer_set,
+                                    limit, target, out_limit)
+        except _OrientFailed:
+            return None
+
+    for ti, target in enumerate(targets):
+        now = time.time()
+        if now > deadline:
+            break
+        remaining_targets = len(targets) - ti
+        if explicit is None:
+            slice_deadline = min(
+                deadline, now + max(1.0, (deadline - now) / remaining_targets))
+        else:
+            slice_deadline = deadline
+
+        def tick(_target=target):
+            now_t = time.time()
+            if now_t - last_tick[0] < 0.15:
+                return
+            last_tick[0] = now_t
+            frac = 0.16 + 0.62 * min(
+                1.0, (now_t - t_start) / total_span)
+            _emit_progress(progress, frac,
+                           '竹笋：快速几何搜索（{0} 层）'.format(_target))
+
+        state['tick'] = tick
+        _emit_progress(
+            progress,
+            0.16 + 0.62 * min(1.0, (time.time() - t_start) / total_span),
+            '竹笋：快速几何搜索（{0} 层）'.format(target))
+        inside_cache = {}
+        fallback_info = None
+        if fallback_tri is not None:
+            fb_deadline = min(slice_deadline, time.time() + min(6.0, max(0.5, slice_deadline - time.time())))
+            fallback_info = _try_root(
+                tuple(fallback_tri), fb_deadline, inside_cache, target)
+        cands = _heuristic_root_candidates(
+            left, x, y, len(points), target, seed,
+            forced_tri=forced_tri, fallback_tri=None)
+        if fallback_tri is not None and fallback_info is not None:
+            # We already have a valid fallback; only spend a short budget
+            # looking for a more compact (smaller-area) outer triangle.
+            small_budget = min(slice_deadline, time.time() + 3.0)
+        else:
+            small_budget = slice_deadline
+        for tri in cands:
+            now = time.time()
+            if now >= small_budget:
+                break
+            if fallback_tri is not None and tri == tuple(fallback_tri):
+                continue
+            rem = small_budget - now
+            if forced_tri is not None or len(cands) == 1:
+                root_deadline = small_budget
+            else:
+                root_deadline = min(small_budget, now + max(0.6, min(3.0, rem)))
+            info = _try_root(tri, root_deadline, inside_cache, target)
+            if info is not None:
+                _emit_progress(
+                    progress, 0.80,
+                    '竹笋：完成 {0} 层方案（{1} links）'.format(
+                        target, len(info['order'])))
+                return info
+        if fallback_info is not None:
+            _emit_progress(
+                progress, 0.80,
+                '竹笋：完成 {0} 层方案（{1} links）'.format(
+                    target, len(fallback_info['order'])))
+            return fallback_info
     return None
 
 
@@ -611,7 +858,7 @@ def _find_plan_for_layer(points, x, y, left, levels, dist, layer, outer_limit,
 def plan_bamboo(portals_gno, portals, layers, sbul=None,
                 under_field_limit=2000.0, time_limit=120.0,
                 seed=20261214, dist=None, out_limit=_OUTGOING_LIMIT,
-                start_vertices=None):
+                start_vertices=None, progress=None):
     """
     Build a homogeneous (bamboo) field plan of ``layers`` layers.
 
@@ -623,6 +870,8 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
     used as the outer triangle (the same meaning as the map's dedicated
     "指定外层顶点" selection).  ``layers='max'`` then finds the largest
     layer count supported inside that triangle.
+
+    ``progress`` is an optional ``progress(fraction, message)`` callback.
     """
     layers = _parse_layers(layers)
     pts = np.asarray(portals_gno, dtype=float)
@@ -663,9 +912,32 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
         if abs(cross) <= _EPS:
             raise BambooError('指定的三个外层顶点共线，无法构成三角形。')
         forced_tri = tri
+    left = None
     try:
+        _emit_progress(progress, 0.10, '竹笋：计算几何关系')
         left = _left_bitsets(pts)
-        levels, geom_max = _dp_levels(left, x, y, n, max_dp, deadline)
+        if n > _DP_PORTAL_LIMIT:
+            _emit_progress(progress, 0.16, '竹笋：快速几何搜索')
+            info = _plan_bamboo_heuristic(
+                pts, x, y, left, dist, layers, forced_tri, limit,
+                sbul, seed, deadline, out_limit, progress=progress)
+            if info is not None:
+                return info
+            if explicit is not None:
+                raise BambooError(
+                    'portal 较多（{0} 个），已使用快速几何搜索，但未在 '
+                    '{1:.1f} 秒内找到满足 {2} 层的竹笋方案。'.format(
+                        n, max(1.0, float(time_limit)), explicit))
+            raise BambooError(
+                'portal 较多（{0} 个），已使用快速几何搜索，但未在 '
+                '{1:.1f} 秒内找到至少 3 层的竹笋方案。'.format(
+                    n, max(1.0, float(time_limit))))
+        dp_progress = None
+        if progress is not None:
+            def dp_progress(frac, msg):
+                _emit_progress(progress, 0.16 + 0.44 * float(frac), msg)
+        levels, geom_max = _dp_levels(
+            left, x, y, n, max_dp, deadline, progress=dp_progress)
     except TimeoutError:
         raise BambooError(
             '竹笋层数 DP 在 {0:.1f} 秒内未完成（portal 较多时最大层数枚举'
@@ -709,14 +981,16 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
 
 
 def build_bamboo_plan(plan, layers=3, under_field_limit=2000.0,
-                      time_limit=120.0, seed=20261214, start_vertices=None):
+                      time_limit=120.0, seed=20261214, start_vertices=None,
+                      progress=None):
     """Fill ``plan.graph`` with a bamboo (homogeneous field) plan."""
     portals = plan.portals
     sbul = [bool(p.get('sbul')) for p in portals]
     info = plan_bamboo(
         plan.portals_gno, portals, layers, sbul=sbul,
         under_field_limit=under_field_limit, time_limit=time_limit,
-        seed=seed, dist=plan.portals_dists, start_vertices=start_vertices)
+        seed=seed, dist=plan.portals_dists, start_vertices=start_vertices,
+        progress=progress)
     order = info['order']
     graph = plan.graph
     graph.remove_edges_from(list(graph.edges))

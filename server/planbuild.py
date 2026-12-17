@@ -1758,12 +1758,13 @@ def run(portals_text, params, progress=None, outdir=None,
                 plan, layers=layers, under_field_limit=under_limit,
                 time_limit=float(params.get('bamboo_time_limit', 120)),
                 seed=params.get('seed', 20261214),
-                start_vertices=(start_sel['triple'] if start_sel else None))
+                start_vertices=(start_sel['triple'] if start_sel else None),
+                progress=report)
         except BambooError as exc:
             raise ValueError('无法生成竹笋方案：{0}'.format(exc))
         if layers == 'max':
             warnings.append(
-                '竹笋层数取最大：几何 DP 找到 {0} 层（3–7 层范围内）。'
+                '竹笋层数取最大：几何求解找到 {0} 层（3–7 层范围内）。'
                 .format(info['layers']))
         print('[plan] bamboo built in {0:.1f}s (layers={1} links={2} '
               'fields={3})'.format(

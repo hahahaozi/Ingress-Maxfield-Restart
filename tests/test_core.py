@@ -209,7 +209,7 @@ class PlanBuildTest(unittest.TestCase):
         self.assertGreaterEqual(result['stats'].get('build_segments', 0), 1)
 
     @staticmethod
-    def _bamboo_text(layers):
+    def _bamboo_text(layers, extra=0):
         """Recursive centroid construction of a synthetic bamboo portal set."""
         pts = [(38.0, -78.0), (38.0, -77.995), (38.012, -78.0)]
 
@@ -225,6 +225,11 @@ class PlanBuildTest(unittest.TestCase):
             rec((c, a, p), depth - 1)
 
         rec(tuple(pts), layers)
+        # Distant extra portals make the portal count exceed the fast-search
+        # threshold (_DP_PORTAL_LIMIT) without disturbing the bamboo geometry.
+        for k in range(extra):
+            pts.append((38.05 + 0.0002 * (k % 30),
+                        -77.99 + 0.0002 * (k // 30)))
         return '\n'.join(
             'P{0}; pll={1:.8f},{2:.8f}'.format(i, p[0], p[1])
             for i, p in enumerate(pts))
@@ -275,6 +280,32 @@ class PlanBuildTest(unittest.TestCase):
         self.assertEqual(stats['crossings'], 0)
         self.assertEqual(stats['under_field_links'], 0)
         self.assertEqual(stats['under_field_violations'], 0)
+
+    def test_bamboo_large_portal_set_uses_fast_search_and_reports_progress(self):
+        events = []
+        params = {
+            'mode': 'bamboo',
+            'layers': 3,
+            'num_agents': 1,
+            'num_cpus': 1,
+            'output_csv': False,
+            'images': False,
+            'step_plots': False,
+            'bamboo_time_limit': 30,
+        }
+        result = run(self._bamboo_text(3, extra=200), params,
+                     progress=lambda frac, msg: events.append((frac, msg)))
+        stats = result['stats']
+        self.assertEqual(stats['mode'], 'bamboo')
+        self.assertEqual(stats['layers'], 3)
+        self.assertEqual(stats['num_links'], 15)
+        self.assertEqual(stats['num_fields'], 13)
+        self.assertEqual(stats['under_field_links'], 0)
+        self.assertEqual(stats['under_field_violations'], 0)
+        self.assertEqual(stats['crossings'], 0)
+        self.assertTrue(any('快速几何搜索' in msg for _, msg in events))
+        fractions = [frac for frac, _ in events]
+        self.assertEqual(fractions, sorted(fractions))
 
     def test_bamboo_explicit_outer_triangle_runs(self):
         params = {

@@ -108,6 +108,7 @@
     portals: [],
     portalWarnings: [],
     pollTimer: null,
+    eta: { jobId: null, frac: -1, changedAt: 0, stalled: false },
     activeAgent: 0,
     routeOn: false,
     itineraryOn: false,
@@ -3187,14 +3188,26 @@
     // 避免开始阶段的 0% 造成荒诞的预计完成时间。
     const frac = Math.min(1, Math.max(0, Number(job.progress) || 0));
     const eta = { text: '—', sub: '按已用时间与当前进度推算（仅供参考）' };
+    const now = Date.now();
+    if (state.eta.jobId !== job.id) {
+      state.eta = { jobId: job.id, frac, changedAt: now, stalled: false };
+    } else if (frac !== state.eta.frac) {
+      state.eta.frac = frac;
+      state.eta.changedAt = now;
+      state.eta.stalled = false;
+    } else if (now - state.eta.changedAt > 20000) {
+      state.eta.stalled = true;
+    }
     if (job.state === 'queued') {
       eta.sub = '排队中，开始计算后估算';
+    } else if (state.eta.stalled) {
+      eta.sub = '进度超过 20 秒未更新，等待计算进程…';
     } else if (job.started_at && frac > 0.01) {
       const remain = Math.max(0, elapsed * (1 - frac) / frac);
       eta.text = remain >= 60
         ? `${Math.floor(remain / 60)} 分 ${Math.round(remain % 60)} 秒`
         : `${Math.round(remain)} 秒`;
-      const doneAt = new Date(Date.now() + remain * 1000);
+      const doneAt = new Date(now + remain * 1000);
       eta.sub = `预计完成 ${doneAt.toLocaleTimeString('zh-CN', { hour12: false })}（本机时间）`;
     }
     const cards = [
