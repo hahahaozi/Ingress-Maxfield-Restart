@@ -304,7 +304,7 @@ pip install httpx2   # starlette 1.10 的 TestClient 依赖 httpx2
 | 单顶点多重 | 分裂点从「距三角形一个顶点最近的 3 个内部 portal」中随机选 | 嵌套 field 沿该顶点共享顶点，形成顶点链 |
 | 双顶点多重 | 分裂点从「距对边中点最近的 3 个内部 portal」中随机选 | 子 field 共享一条边，形成边链（双层嵌套） |
 | 三顶点多重 | 分裂点从「距质心最近的 3 个内部 portal」中随机选 | 三层近似同构，嵌套方向居中 |
-| 竹笋（完全多重） | 递归中心点细分（HCF，参考 Konano/Ingress-Field-Design） | 外层三角形内均匀覆盖 N 层 field（N=3–7 或 max）；按 40 出度与 2km under-field 规则定向 |
+| 竹笋（完全多重） | 递归中心点细分（HCF，参考 Konano/Ingress-Field-Design） | 外层三角形内均匀覆盖 N 层 field（N=3–7 或 max）；按 40 出度与 2km under-field 规则定向，并通过施工顺序让 field 下 link 为 0 |
 
 > 单/双/三顶点模式取「最近 3 个之一随机」而不是固定取最近的一个：固定选择在高密度
 > Po 群（如 60 个随机点）下会因个别 splitter 收尾冲突触发大量全量重建，实测 dual 模式
@@ -318,8 +318,11 @@ pip install httpx2   # starlette 1.10 的 TestClient 依赖 httpx2
   `portal = 3 + (3^(N-1)-1)/2`，`link = 3*(3^(N-1)+1)/2`，`field = (3^N-1)/2`
   （3 重 7/15/13，4 重 16/42/40，5 重 43/123/121，6 重 124/366/364，7 重 367/1095/1093）；
 - 实现位于 `server/maxfield/bamboo.py`：从实际 portal 中搜索合法外层三角形与递归中心
-  （中心必须严格在子三角形内部），并用最大流为每条边选择施工起点，使每个 portal 起点
-  link ≤ 40，且起点位于已有 field 内时 link ≤ 2km（长边只能由外层顶点出发）；
+（中心必须严格在子三角形内部），并用最大流为每条边选择施工起点，使每个 portal 起点
+  link ≤ 40；几何与定向不再预先限制「起点必须在 field 外」，而是由施工顺序保证：
+  任何起点严格位于某 field 内的 link 都排在该 field 三条边之前，因此施工时不会产生
+  field 下 link（v1.7.5，同时行动/并行调度也通过依赖闭包保持该顺序）；
+- 校验器把恰好落在三角形边或顶点上的 portal 视为外部（带相对容差），避免浮点误差误判；
 - 竹笋是确定性几何求解，不使用 `num_field_iterations`、`start_vertices`、区域约束；
   找不到满足层数的结构时任务报错并说明原因（不降级）；`bamboo_time_limit` 默认 120 秒；
 - 单/双/三顶点模式仍是启发式模板：改变嵌套形状、共享顶点/边、link 顺序与 key 需求。
@@ -605,3 +608,15 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
 - 概况在同时行动下显示「全员步行」「总等待」「SBUL 总数」，并保留单探员线性参考供对照。
 - 验证：81 单测通过；18 Po / 45 link / 3 探员同计划对比，route 工期 2000.0 s → simultaneous
   743.4 s（AP 95,585 不变），并出现 27.6 s 显式等待。
+
+## 24. 竹笋施工顺序与 field 下 link（v1.7.5）
+
+- 用户要求竹笋的 field 下 link 越少越好：不再靠删除候选来「规避」，几何、定向、AP、link/field
+  数量保持不变，改为在施工顺序上保证「起点在已有 field 内的 link」不出现：
+  对所有 field，其三条边都排在所有起点位于该 field 内部的 link 之后；树形结构下必无环。
+- 同步调度（simultaneous）会按最早完工重排全队施工顺序，因此把「起点在 field f 内的 link」
+  加入 f 闭合边的依赖，使依赖 DAG 在任何并行/线性重排下都保持 field 下 link = 0。
+- 实测（默认 simultaneous，2 探员）：合成 3 层 15 link/13 field/AP 33,195/0 field下；
+  4 层 42/40/91,146；5 层 123/121/264,999；6 层 366/364/786,558；真实 4 层例 42/40/91,146，
+  全部 `under_field_links=0`、`under_field_violations=0`、`crossings=0`。
+- 校验器 `_point_in_triangle` 增加相对容差，修复边界/顶点 portal 被误判为严格内部的问题。

@@ -247,6 +247,7 @@ class PlanBuildTest(unittest.TestCase):
         self.assertEqual(stats['num_links'], 15)
         self.assertEqual(stats['num_fields'], 13)
         self.assertEqual(stats['crossings'], 0)
+        self.assertEqual(stats['under_field_links'], 0)
         self.assertEqual(stats['under_field_violations'], 0)
         for i, a in enumerate(result['assignments']):
             self.assertEqual(int(a['order']), i)
@@ -258,7 +259,7 @@ class PlanBuildTest(unittest.TestCase):
         params = {
             'mode': 'bamboo',
             'layers': 4,
-            'num_agents': 1,
+            'num_agents': 2,
             'num_cpus': 1,
             'output_csv': False,
             'images': False,
@@ -272,6 +273,18 @@ class PlanBuildTest(unittest.TestCase):
         self.assertEqual(stats['num_links'], 42)
         self.assertEqual(stats['num_fields'], 40)
         self.assertEqual(stats['crossings'], 0)
+        self.assertEqual(stats['under_field_links'], 0)
+        self.assertEqual(stats['under_field_violations'], 0)
+
+    def test_validation_boundary_is_not_inside_field(self):
+        import numpy as np
+        from server.maxfield.validate import _point_in_triangle
+        tri = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+        for point in (tri[0], tri[1], tri[2], (0.5, 0.0), (0.0, 0.5),
+                      (0.5, 0.5)):
+            self.assertFalse(_point_in_triangle(np.array(point), tri),
+                             'boundary point must be outside: %r' % (point,))
+        self.assertTrue(_point_in_triangle(np.array((0.25, 0.25)), tri))
 
     def test_bamboo_api_rejects_bad_layers(self):
         from fastapi.testclient import TestClient

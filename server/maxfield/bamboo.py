@@ -25,12 +25,13 @@ Ingress Maxfield - bamboo.py
 layers='max' 时从 7 层向下找最大可实施方案。
 
 在参考实现之上，本工程额外强制两项实际游戏限制：
-  * 起点在已有 field 内时 link 长度不超过 under_field_limit（默认 2km），
-    因此长边只能从外层 3 个顶点出发；
-  * 每个 portal 作为起点的 link 数不超过最多 40 条（4×SBUL 上限）。
+  * 每个 portal 作为起点的 link 数不超过最多 40 条（4×SBUL 上限）；
+  * 起点在已有 field 内时 link 长度不超过 under_field_limit（默认 2km）。
 
-出度与长度限制通过最终 link 定向（最大流）求解；长度规则同时在递归
-选中心时剪枝，避免生成必然无法定向的几何结构。
+第二条通过施工顺序而不是几何剪枝满足：任何「原点严格位于某个 field 内」
+的 link 都排在该 field 的三条边之前，拓扑排序后所有 link 的 origin 都
+不在已闭合的 field 内（field 下 link 为 0），因此长边不受 2km 限制。
+出度限制由最终 link 定向（最大流）求解。
 """
 
 from __future__ import annotations
@@ -301,7 +302,7 @@ def _root_candidates(levels, layer, n, x, y, left, seed,
 
 def _build_tree(points, x, y, left, levels, dist, verts, depth, outer_set,
                 limit, failures, deadline, state):
-    """Choose centers recursively while enforcing the under-field 2km rule."""
+    """Choose centers recursively from the HCF layer DP candidates."""
     if depth <= 1:
         return _Node(verts)
     state['calls'] += 1
@@ -316,8 +317,10 @@ def _build_tree(points, x, y, left, levels, dist, verts, depth, outer_set,
     if not cand:
         failures.add(key)
         return None
-    # Build a candidate list, filtering long interior-interior edges and
-    # ordering by balanced sub-triangle areas (centroid-like centers first).
+    # Build a candidate list ordered by balanced sub-triangle areas
+    # (centroid-like centers first).  Link length does not need pruning:
+    # the topological build order places every link from an interior origin
+    # before the fields that will cover it.
     ax, ay = x[a], y[a]
     bx, by = x[b], y[b]
     cx, cy = x[c], y[c]
@@ -327,14 +330,6 @@ def _build_tree(points, x, y, left, levels, dist, verts, depth, outer_set,
         low = bits & -bits
         p = low.bit_length() - 1
         bits ^= low
-        if limit is not None:
-            bad = False
-            for v in (a, b, c):
-                if v not in outer_set and not _dist_ok(dist, p, v, limit):
-                    bad = True
-                    break
-            if bad:
-                continue
         px, py = x[p], y[p]
         s1 = abs((bx - ax) * (py - ay) - (by - ay) * (px - ax))
         s2 = abs((cx - bx) * (py - by) - (cy - by) * (px - bx))
@@ -365,8 +360,12 @@ def _build_tree(points, x, y, left, levels, dist, verts, depth, outer_set,
 
 def _orient_edges(points, edges, outer_set, out_limit, limit, dist):
     """
-    Choose an origin endpoint for every undirected edge under outbound caps
-    and the under-field length rule. Returns list of (origin, dest) or None.
+    Choose an origin endpoint for every undirected edge under outbound caps.
+
+    Both endpoints are allowed as origin: the build order produced by
+    ``_order_edges_no_cover`` places every link before all fields covering
+    its origin, so no link is created under a field and the under-field
+    length rule never applies.  Returns list of (origin, dest) or None.
     """
     n = len(points)
     m = len(edges)
@@ -378,15 +377,9 @@ def _orient_edges(points, edges, outer_set, out_limit, limit, dist):
         e = ('e', idx)
         G.add_edge(S, e, capacity=1)
         ends = []
-        lo = _dist_ok(dist, u, v, limit)
         for origin, other in ((u, v), (v, u)):
-            # Only the outer boundary vertices are never covered by a field;
-            # every other portal is inside the outer field when it links.
-            if lo or origin in outer_set:
-                ends.append(origin)
-                G.add_edge(e, ('v', origin), capacity=1)
-        if not ends:
-            return None
+            ends.append(origin)
+            G.add_edge(e, ('v', origin), capacity=1)
         allowed.append(ends)
     for i in range(n):
         G.add_edge(('v', i), T, capacity=int(out_limit))
@@ -410,12 +403,101 @@ def _orient_edges(points, edges, outer_set, out_limit, limit, dist):
     return result
 
 
+def _order_edges_no_cover(points, edges, oriented, edge_fields, edge_key_to_id):
+    """Order/orient fields so every link is thrown from an uncovered portal.
+
+    For every link e whose origin is strictly inside field f, require e to be
+    built before all three edges of f.  The connectivity graph of these
+    constraints is a DAG for a recursive bamboo (field containment is a
+    partial order).  A topological order therefore guarantees that when e is
+    built none of the fields containing its origin has been completed yet.
+
+    Fields are re-attached to the edge that actually closes them in the new
+    order, and each link's ``depends`` lists the other edges needed for the
+    fields it closes.
+    """
+    m = len(edges)
+    field_tris = []
+    seen = set()
+    for lst in edge_fields:
+        for tri in lst:
+            ft = tuple(int(v) for v in tri)
+            key = tuple(sorted(ft))
+            if key not in seen:
+                seen.add(key)
+                field_tris.append(ft)
+    field_edges = []
+    for tri in field_tris:
+        ids = []
+        for i in range(3):
+            u, v = tri[i], tri[(i + 1) % 3]
+            key = (u, v) if u < v else (v, u)
+            ids.append(edge_key_to_id[key])
+        field_edges.append(ids)
+    # Fields containing each portal (strictly interior).
+    portal_fields = [[] for _ in range(len(points))]
+    for fid, tri in enumerate(field_tris):
+        mask = _inside_mask(points, tri[0], tri[1], tri[2])
+        for p in np.flatnonzero(mask):
+            portal_fields[int(p)].append(fid)
+    succ = [set() for _ in range(m)]
+    indeg = [0] * m
+    inside_edges_by_field = [[] for _ in field_tris]
+    for eid in range(m):
+        origin = oriented[eid][0]
+        for fid in portal_fields[origin]:
+            inside_edges_by_field[fid].append(eid)
+            for g in field_edges[fid]:
+                if g == eid or g in succ[eid]:
+                    continue
+                succ[eid].add(g)
+                indeg[g] += 1
+    heap = [i for i in range(m) if indeg[i] == 0]
+    heapq.heapify(heap)
+    edge_order = []
+    while heap:
+        eid = heapq.heappop(heap)
+        edge_order.append(eid)
+        for g in succ[eid]:
+            indeg[g] -= 1
+            if indeg[g] == 0:
+                heapq.heappush(heap, g)
+    if len(edge_order) != m:
+        raise _OrientFailed(
+            'field 包含约束存在环，无法安排「无 field 下 link」的施工顺序。')
+    pos = [0] * m
+    for i, eid in enumerate(edge_order):
+        pos[eid] = i
+    fields_by_pos = [[] for _ in range(m)]
+    deps_by_edge = [set() for _ in range(m)]
+    for fid, ids in enumerate(field_edges):
+        closing = max(ids, key=lambda g: pos[g])
+        fields_by_pos[pos[closing]].append(fid)
+        # The closing edge must wait for the other two sides of the field,
+        # and also for every link whose origin lies inside this field:
+        # otherwise a simultaneous/parallel schedule could finish the field
+        # before one of those links is thrown, creating a field-under link.
+        for g in ids:
+            if g != closing:
+                deps_by_edge[closing].add(g)
+        for g in inside_edges_by_field[fid]:
+            if g != closing:
+                deps_by_edge[closing].add(g)
+    fields = []
+    depends = []
+    for i, eid in enumerate(edge_order):
+        fields.append([list(field_tris[fid])
+                       for fid in fields_by_pos[i]])
+        depends.append([oriented[g] for g in deps_by_edge[eid]])
+    order = [oriented[eid] for eid in edge_order]
+    return order, fields, depends
+
+
 def _build_plan_info(points, dist, root, outer_tri, outer_set, limit,
                      n_layers, out_limit=_OUTGOING_LIMIT):
     """Flatten recursive tree into ordered links/fields/depends + orient."""
     edges = []
     edge_fields = []
-    edge_deps = []
     edge_key_to_id = {}
 
     def ensure_edge(u, v):
@@ -426,7 +508,6 @@ def _build_plan_info(points, dist, root, outer_tri, outer_set, limit,
         edge_key_to_id[key] = eid
         edges.append(key)
         edge_fields.append([])
-        edge_deps.append(set())
         return eid
 
     A, B, C = outer_tri
@@ -434,7 +515,6 @@ def _build_plan_info(points, dist, root, outer_tri, outer_set, limit,
     bc = ensure_edge(B, C)
     ca = ensure_edge(C, A)
     edge_fields[ca].append((A, B, C))
-    edge_deps[ca].update((ab, bc))
     root_bnd = {(min(A, B), max(A, B)): ab,
                 (min(B, C), max(B, C)): bc,
                 (min(C, A), max(C, A)): ca}
@@ -451,11 +531,8 @@ def _build_plan_info(points, dist, root, outer_tri, outer_set, limit,
         ebc = bnd[(min(b, c), max(b, c))]
         eca = bnd[(min(c, a), max(c, a))]
         edge_fields[pb].append((a, b, p))
-        edge_deps[pb].update((eab, pa))
         edge_fields[pc].append((b, c, p))
-        edge_deps[pc].update((ebc, pb))
         edge_fields[pc].append((c, a, p))
-        edge_deps[pc].update((eca, pa))
         if node.children:
             ch = node.children
             split(ch[0], {
@@ -479,13 +556,11 @@ def _build_plan_info(points, dist, root, outer_tri, outer_set, limit,
     if oriented is None:
         raise _OrientFailed(
             '找到了竹笋几何结构，但在出度上限（每个 portal 最多 {0} 条出站 '
-            'link）与 2km under-field 规则下无法为所有 link 选择合法起点；'
-            '请收小外层三角形（使内部 link 不超过 2km）或减少层数。'.format(
+            'link）下无法为所有 link 选择合法起点；请减少层数或调整 portal '
+            '位置。'.format(
                 int(out_limit)))
-    edge_order = list(range(len(edges)))
-    order = [oriented[i] for i in edge_order]
-    fields = [[list(t) for t in edge_fields[i]] for i in edge_order]
-    depends = [[oriented[d] for d in edge_deps[i]] for i in edge_order]
+    order, fields, depends = _order_edges_no_cover(
+        points, edges, oriented, edge_fields, edge_key_to_id)
     return {
         'order': order,
         'fields': fields,
@@ -588,7 +663,7 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
         if info is not None:
             return info
     raise BambooError(
-        '在 {0:.1f} 秒内没有找到满足层数/2km/出度限制的竹笋方案'
+        '在 {0:.1f} 秒内没有找到满足层数/出度限制的竹笋方案'
         '（请求 {1}）。'.format(max(1.0, float(time_limit)),
                                  layers if explicit is None
                                  else '{0} 层'.format(explicit)))

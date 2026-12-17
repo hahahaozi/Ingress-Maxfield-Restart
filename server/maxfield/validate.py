@@ -50,8 +50,12 @@ def _point_in_triangle(point, tri, eps=0.0):
                     s_parts[2] * point[1])
     tbary = sign * (t_parts[0] + t_parts[1] * point[0] +
                     t_parts[2] * point[1])
-    return (sbary > eps and tbary > eps and
-            sbary + tbary < 2.0 * area * sign - eps)
+    # Barycentric values are proportional to triangle area.  A tiny relative
+    # tolerance avoids floating-point round-off classifying a portal exactly
+    # on an edge/vertex as strictly inside a field.
+    tol = max(float(eps), 1e-12 * abs(area))
+    return (sbary > tol and tbary > tol and
+            sbary + tbary < 2.0 * abs(area) - tol)
 
 
 def _orient(a, b, c):
