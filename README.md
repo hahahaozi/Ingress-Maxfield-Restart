@@ -96,6 +96,14 @@ link 距离上限 `_LINK_RANGE = 2000m`，link 必须满足「不交叉、不穿
 link 按 0,1,2,0,1,2… 轮流分给各探员（**不是**把路线切成 N 段各走一段）；时间轴按全局进度推进
 （步行 1 m/s、每条 link 30 s），`walk_m` 按上一条 link 终点到本条起点的距离计算。
 
+**同时行动（`agent_strategy=simultaneous`，v1.7.4 起默认）**：先按所选生成模式得到完整计划
+（AP 不变），再由调度器把全部 link 按依赖 DAG 并行分给 N 个探员，最小化总工期：每条 link 耗时
+30 s，探员从上一处走到下一处起点，按「步行配速」（`walk_pace`，分钟/公里，默认 15、范围 5–60，
+对应 1 km / 15–20 分钟）；依赖未满足时允许显式等待并计入 `wait_s`。调度器先跑确定性最早完工贪心，
+再在 `min(8s, max_route_runtime)` 预算内做随机多起点改进；结果里 `single_agent_length_m` 保留
+单探员线性参考，`total_walk_m`/`total_wait_s` 为多人同时行动统计。旧 `route`（OR-Tools 分段）
+与 `round_robin`（线性轮流）仍可在「多人分工」里手动选择。
+
 ### 2.5 输出（planbuild.py / results.py）
 
 `planbuild.py` 把整个计划整理成一份 JSON（portal 坐标、link 顺序/长度/是否面内超长、field 顶点/面积、
@@ -583,3 +591,17 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
 - JSON 页签：复制 / 导出 JSON / 导入 JSON（导入仅本页展示）。
 - 设置 → 主题：白色 / 黑色 / 跟随系统时间（8–18 点白，18–8 点黑）。浅色主题有独立的画布调色板（底色/网格/portal/link/field/层数色）与组件配色；「钥匙与准备」按探员分列显示每人每 portal 需要的 key。
 - 深链搜索做了进程内缓存；`[plan]` 过程行会出现在「后端输出」里。
+
+## 23. 同时行动多人调度（v1.7.4）
+
+- 生成改为「先定计划、再排人」：所选模式（单/双/三顶点、竹笋等）先完整生成 link/field 与依赖，
+  调度器只重排合法施工顺序和探员分配，不丢 AP；同一计划 route 与 simultaneous 实测 AP、link、field
+  完全一致。
+- `agent_strategy` 选项：`simultaneous`（默认，同时行动最短工期）、`route`（旧，OR-Tools 按切点分配）、
+  `round_robin`（线性轮流）；旧浏览器 localStorage 里的 `route` 首次加载自动迁移到 `simultaneous`。
+- `walk_pace`（分钟/公里，默认 15、范围 5–60）：走路速度 = 1000 / (walk_pace × 60) m/s；结果与
+  任务清单显示 `walk_m`、`wait_s`、`total_walk_m`、`total_wait_s`。
+- 「最近任务」列表每行都显示生成模式（如「单顶点多重」「竹笋」），不再依赖旧任务是否带模式字段。
+- 概况在同时行动下显示「全员步行」「总等待」「SBUL 总数」，并保留单探员线性参考供对照。
+- 验证：81 单测通过；18 Po / 45 link / 3 探员同计划对比，route 工期 2000.0 s → simultaneous
+  743.4 s（AP 95,585 不变），并出现 27.6 s 显式等待。

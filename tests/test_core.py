@@ -1033,3 +1033,66 @@ class LinearAssignmentTest(unittest.TestCase):
         self.assertAlmostEqual(ass[2]['arrive'], 30.0, places=2)
         self.assertAlmostEqual(ass[2]['depart'], 60.0, places=2)
         self.assertAlmostEqual(ass[3]['depart'], 90.0, places=2)
+
+    def test_simultaneous_schedule_runs_parallel_and_keeps_deps(self):
+        from server.planbuild import _simultaneous_assignments
+        # 两条互不依赖的 link 用两名探员同时开工：30 秒完成而不是 60 秒。
+        depends = {}
+        plan = self._plan(4, depends)
+        plan.num_agents = 2
+        ass = _simultaneous_assignments(plan, 2, time_limit=0.2,
+                                        seed=1)
+        self.assertEqual(len(ass), 3)
+        self.assertAlmostEqual(max(a['depart'] for a in ass[:2]), 30.0,
+                               places=2)
+        # 第三条依赖 link 排在依赖之后，全部 link 仍在结果里。
+        self.assertAlmostEqual(ass[2]['depart'], 60.0, places=2)
+        self.assertGreaterEqual(ass[2]['depart'], ass[0]['depart'])
+
+    def test_simultaneous_portal_dependency(self):
+        from server.planbuild import _simultaneous_assignments
+        import numpy as np
+        import networkx as nx
+
+        class Fake:
+            pass
+
+        plan = Fake()
+        plan.portals_dists = np.zeros((4, 4))
+        graph = nx.DiGraph()
+        graph.add_edge(0, 1, order=0, depends=[])
+        graph.add_edge(0, 2, order=1, depends=[])
+        graph.add_edge(1, 2, order=2, depends=[0])  # 依赖 portal 0 的出 link
+        plan.graph = graph
+        plan.num_agents = 2
+        ass = _simultaneous_assignments(plan, 2, time_limit=0.2, seed=1)
+        self.assertEqual(len(ass), 3)
+        self.assertEqual(ass[-1]['location'], 1)
+        self.assertEqual(ass[-1]['link'], 2)
+        self.assertGreaterEqual(ass[-1]['depart'], 60.0)
+
+    def test_simultaneous_uses_walk_pace(self):
+        from server.planbuild import (_simultaneous_assignments,
+                                      _walk_speed_mps)
+        import numpy as np
+        plan = self._plan(4)
+        plan.portals_dists = np.zeros((4, 4))
+        plan.portals_dists[0, 1] = 100.0
+        plan.portals_dists[1, 0] = 100.0
+        plan.portals_dists[1, 2] = 100.0
+        plan.portals_dists[2, 1] = 100.0
+        plan.portals_dists[0, 2] = 100.0
+        plan.portals_dists[2, 0] = 100.0
+        # Force the 0->1 -> 1->2 -> 2->3 dependency chain.
+        plan.graph.edges[(1, 2)]['depends'] = [(0, 1)]
+        plan.graph.edges[(2, 3)]['depends'] = [(1, 2)]
+        plan.num_agents = 1
+        self.assertAlmostEqual(_walk_speed_mps({'walk_pace': 20}),
+                               1000.0 / 1200.0, places=6)
+        ass = _simultaneous_assignments(
+            plan, 1, walk_speed_mps=_walk_speed_mps({'walk_pace': 15}),
+            time_limit=0.1, seed=1)
+        # 100 m 配速 15 分钟/公里 => 90 s；第一条 30s 完成后再走 90s。
+        self.assertAlmostEqual(ass[1]['walk_m'], 100.0, places=2)
+        self.assertAlmostEqual(ass[1]['arrive'], 120.0, places=2)
+        self.assertAlmostEqual(ass[1]['depart'], 150.0, places=2)

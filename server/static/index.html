@@ -103,11 +103,15 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
         <label>探员数量
           <input type="number" id="num_agents" value="1" min="1" max="40" step="1">
         </label>
-        <label>多人分工<span class="tip" tabindex="0" aria-label="多人分工说明">!<span class="tip-body">按路线分段（默认）：把整条施工路线按全局顺序切成连续的若干段，每个探员负责一段并独立计时；遇到依赖未满足的 link 会自动等待。<br><br>轮流协作：队伍沿同一条路线一起走，link 轮流分给各探员（一人一步）。<br><br>仅在探员数量大于 1 时生效。</span></span>
+        <label>多人分工<span class="tip" tabindex="0" aria-label="多人分工说明">!<span class="tip-body">同时行动（默认）：先保留所选模式生成的最优 link/field 方案（AP 不丢），再按所有 link 依赖把任务分给多名探员同时施工，求最短总工期；依赖未满足时会显式等待并显示等待时间。<br><br>按路线分段（旧）：把线性路线切成连续段，每个探员负责一段；轮流协作（旧）：队伍同路线一人一步。<br><br>仅在探员数量大于 1 时生效；单探员会按最短可行顺序施工。</span></span>
           <select id="agent_strategy">
-            <option value="route" selected>按路线分段</option>
+            <option value="simultaneous" selected>同时行动（最短工期）</option>
+            <option value="route">按路线分段（旧）</option>
             <option value="round_robin">轮流协作（一人一步）</option>
           </select>
+        </label>
+        <label>步行配速（分钟/公里）<span class="tip" tabindex="0" aria-label="步行配速说明">!<span class="tip-body">走 1 km 需要多少分钟，默认 15（常见配速 1 km 约 15–20 分钟）。用于所有策略估算步行时间；同时行动排程会按此速度计算各探员到达与完工时间。<br><br>范围 5–60 分钟/公里。</span></span>
+          <input type="number" id="walk_pace" value="15" min="5" max="60" step="0.5">
         </label>
         <label>迭代次数<span class="tip" tabindex="0" aria-label="参数说明">!<span class="tip-body">随机搜索候选 field 方案的轮数，每轮尝试一组三角形组合。越大越可能拿到更好的 field / 更高 AP，但耗时近似线性增长。<br><br>建议：小区域 300–1000；想多冲 field 2000–5000；42 个 portal 这种规模 1000 起步。同一列表多跑几次也可能拿到更好的方案。<br><br>竹笋为确定性几何求解，不使用此项。</span></span>
           <input type="number" id="num_field_iterations" value="1000" min="1" max="100000" step="1">
@@ -118,7 +122,7 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
         <label>路径搜索解数<span class="tip" tabindex="0" aria-label="参数说明">!<span class="tip-body">在多探员时生效（OR-Tools 的优化解上限）。单探员直接生成一条路线，改它基本没影响。<br><br>想省时间 100–300，追求更优 2000–5000。</span></span>
           <input type="number" id="max_route_solutions" value="1000" min="1" max="100000" step="1">
         </label>
-        <label>路径时限（秒）<span class="tip" tabindex="0" aria-label="参数说明">!<span class="tip-body">在多探员时生效，是路径搜索的时间上限。小范围 10–30 s 够用，大范围/多探员可 120–300 s。与解数谁先到谁停。</span></span>
+        <label>路径时限（秒）<span class="tip" tabindex="0" aria-label="参数说明">!<span class="tip-body">路径/排程搜索的时间上限。同时行动排程最多使用其中 8 秒做多起点优化（小方案通常 1–2 秒内收敛）；旧按路线分段使用 OR-Tools 按此上限求解。</span></span>
           <input type="number" id="max_route_runtime" value="60" min="1" max="3600" step="1">
         </label>
         <label class="span2">Field 下 Link 上限
@@ -358,6 +362,6 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
   </div>
 </div>
 
-<script src="/static/app.js?v=57"></script>
+<script src="/static/app.js?v=58"></script>
 </body>
 </html>

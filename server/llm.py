@@ -42,7 +42,7 @@ ALLOWED_PARAMS = (
     'mode', 'layers', 'build_segments', 'num_agents', 'num_field_iterations', 'num_cpus',
     'max_route_solutions', 'max_route_runtime', 'under_field_limit',
     'output_csv', 'images', 'step_plots', 'zones_text', 'zones_blocked_text',
-    'start_vertices', 'agent_strategy', 'path_first',
+    'start_vertices', 'agent_strategy', 'walk_pace', 'path_first',
 )
 
 MODES = ('maximize', 'single', 'dual', 'triple', 'bamboo')
@@ -86,10 +86,13 @@ Rules:
     start vertices - leave it out when mode=bamboo.
     Fill it ONLY when the user explicitly names portals; keep
     names exactly as written. Never guess names.
-  agent_strategy: "route" (default; split the route into contiguous
-    sections, one per agent, agents work in parallel and wait for
-    dependencies) or "round_robin" (the team walks together and takes
-    turns on links).
+  agent_strategy: "simultaneous" (default; keep the selected mode's best
+    link/field set, then schedule all agents in parallel on the dependency
+    DAG for the shortest makespan, allowing waits), "route" (legacy: split
+    the linear route into contiguous sections, one per agent) or
+    "round_robin" (legacy: the team walks together and takes turns).
+  walk_pace: number 5..60 (minutes per 1 km walking; default 15, typical
+    Ingress walking pace is 15-20 min/km).
   path_first: boolean (prefer fewer backtracks, AP second).
       of the area the user is covering — a residential compound gate, a
     campus gate, a park entrance, a mall entrance, a bridge, etc.
@@ -384,9 +387,9 @@ def _clean_params(raw):
                 raise InvalidParams('参数 build_segments 需在 1 到 10 之间')
             clean[key] = value
         elif key == 'agent_strategy':
-            if value not in ('route', 'round_robin'):
+            if value not in ('simultaneous', 'route', 'round_robin'):
                 raise InvalidParams(
-                    '参数 agent_strategy 应为 route 或 round_robin')
+                    '参数 agent_strategy 应为 simultaneous、route 或 round_robin')
             clean[key] = value
         elif key in ('num_agents', 'num_field_iterations', 'num_cpus',
                      'max_route_solutions'):
@@ -401,11 +404,14 @@ def _clean_params(raw):
             if not lo <= value <= hi:
                 raise InvalidParams('参数 {0} 需在 {1} 到 {2} 之间'.format(key, lo, hi))
             clean[key] = value
-        elif key in ('max_route_runtime', 'under_field_limit'):
+        elif key in ('max_route_runtime', 'under_field_limit', 'walk_pace'):
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise InvalidParams('参数 {0} 应为数字'.format(key))
-            lo, hi = ((1, 3600) if key == 'max_route_runtime'
-                      else (0, 100000))
+            lo, hi = {
+                'max_route_runtime': (1, 3600),
+                'under_field_limit': (0, 100000),
+                'walk_pace': (5, 60),
+            }[key]
             if not lo <= value <= hi:
                 raise InvalidParams('参数 {0} 需在 {1} 到 {2} 之间'.format(key, lo, hi))
             clean[key] = value

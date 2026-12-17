@@ -11,6 +11,7 @@ import datetime
 import itertools
 import math
 import os
+import random
 import re
 import time
 import traceback
@@ -719,6 +720,7 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
             'arrive': _as_float(ass['arrive']),
             'depart': _as_float(ass['depart']),
             'walk_m': walk,
+            'wait_s': _as_float(ass.get('wait_s', 0.0)),
         })
         prev_origin_by_agent[agent] = origin
     #
@@ -791,7 +793,8 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
                  'd': step['d'],
                  'arrive': step['arrive'],
                  'depart': step['depart'],
-                 'walk_m': step['walk_m']} for step in steps]
+                 'walk_m': step['walk_m'],
+                 'wait_s': step.get('wait_s', 0.0)} for step in steps]
         agent_paths.append(path)
         for prev, nxt in zip(steps, steps[1:]):
             if prev['o'] == nxt['d'] and prev['d'] == nxt['o']:
@@ -887,6 +890,11 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
                           for i in range(len(plan.portals))),
         'build_time_s': build_time,
         'single_agent_length_m': _as_float(single_walk),
+        'total_walk_m': _as_float(sum(
+            step['walk_m'] for step in assignments)),
+        'total_wait_s': _as_float(sum(
+            step.get('wait_s', 0.0) for step in assignments)),
+        'walk_pace': _as_float(_walk_pace_min_per_km(params)),
         'under_field_links': sum(1 for link in links
                                  if link['under_field']),
         'under_field_violations': len(validation['violations']),
@@ -896,7 +904,7 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
         'backtrack_links': _as_int(backtrack_links),
         'gate_failures': _as_int(gate_failures),
         'num_agents': plan.num_agents,
-        'agent_strategy': str(params.get('agent_strategy', 'route')),
+        'agent_strategy': str(params.get('agent_strategy', 'simultaneous')),
         'mode': str(params.get('mode', 'maximize')),
         'path_first': bool(params.get('path_first', True)),
         'layers': _field_nesting_depth(
@@ -977,6 +985,24 @@ def write_output_files(plan, outdir, output_csv=True, want_images=False,
 
 _WALK_SPEED_MPS = 1.0
 _LINK_BUILD_S = 30.0
+_WALK_PACE_MIN_PER_KM_DEFAULT = 15.0
+_SIMULTANEOUS_MAX_SECONDS = 8.0
+
+
+def _walk_pace_min_per_km(params):
+    """步行配速：走 1 km 需要多少分钟（默认 15，即 15–20 区间左端）。"""
+    try:
+        pace = float((params or {}).get(
+            'walk_pace', _WALK_PACE_MIN_PER_KM_DEFAULT))
+    except (TypeError, ValueError):
+        pace = _WALK_PACE_MIN_PER_KM_DEFAULT
+    if not math.isfinite(pace) or pace <= 0:
+        pace = _WALK_PACE_MIN_PER_KM_DEFAULT
+    return pace
+
+
+def _walk_speed_mps(params):
+    return 1000.0 / (_walk_pace_min_per_km(params) * 60.0)
 
 
 def _segment_nn_order(segments):
@@ -1345,6 +1371,169 @@ def _linear_assignments(plan, num_agents, strategy='route'):
     return assignments
 
 
+def _simultaneous_precedences(plan):
+    """Build the full precedence DAG for simultaneous construction.
+
+    Tuple dependencies are link→link prerequisites.  Portal dependencies
+    mean "every link originating from that portal must be finished first";
+    we only include links that were earlier in the generated plan order so
+    the resulting graph is always acyclic.
+    """
+    graph = plan.graph
+    edges = sorted(graph.edges, key=lambda e: graph.edges[e]['order'])
+    index = {edge: i for i, edge in enumerate(edges)}
+    origins = [int(edge[0]) for edge in edges]
+    origin_indices = {}
+    for i, origin in enumerate(origins):
+        origin_indices.setdefault(origin, []).append(i)
+    preds = [set() for _ in edges]
+    for i, edge in enumerate(edges):
+        for dep in graph.edges[edge].get('depends', ()) or ():
+            if isinstance(dep, (tuple, list)):
+                j = index.get(tuple(dep))
+                if j is not None and j != i:
+                    preds[i].add(int(j))
+            else:
+                for j in origin_indices.get(int(dep), ()):
+                    if j >= i:
+                        break
+                    if j != i:
+                        preds[i].add(int(j))
+    succ = [[] for _ in edges]
+    for i, items in enumerate(preds):
+        for j in items:
+            succ[j].append(i)
+    return edges, origins, [sorted(items) for items in preds], succ
+
+
+def _simultaneous_trial(origins, preds, succ, dists, count, speed,
+                        noise=0.0, rng=None):
+    """One earliest-finish list-scheduling trial (deterministic if noise=0)."""
+    m = len(origins)
+    indeg = [len(items) for items in preds]
+    ready = [0.0] * m
+    feasible = [i for i in range(m) if indeg[i] == 0]
+    avail = [0.0] * count
+    prev = [-1] * count
+    depart = [0.0] * m
+    arrive = [0.0] * m
+    walk_m = [0.0] * m
+    wait_s = [0.0] * m
+    agent_of = [0] * m
+    inv_speed = 1.0 / speed
+    link_build = _LINK_BUILD_S
+    while feasible:
+        best_key = None
+        best_data = None
+        best_pos = 0
+        for pos, i in enumerate(feasible):
+            oi = origins[i]
+            ri = ready[i]
+            for a in range(count):
+                p = prev[a]
+                walk = 0.0 if p < 0 else float(dists[p][oi])
+                reach = avail[a] + walk * inv_speed
+                start = ri if ri > reach else reach
+                finish = start + link_build
+                score = finish
+                if noise:
+                    score += rng.random() * noise
+                key = (score, walk, a, i)
+                if best_key is None or key < best_key:
+                    best_key = key
+                    best_pos = pos
+                    best_data = (a, i, oi, walk, reach, start, finish)
+        a, i, oi, walk, reach, start, finish = best_data
+        # Remove from feasible list in O(1).
+        feasible[best_pos] = feasible[-1]
+        feasible.pop()
+        depart[i] = finish
+        arrive[i] = start
+        walk_m[i] = walk
+        wait_s[i] = max(0.0, start - reach)
+        agent_of[i] = a
+        avail[a] = finish
+        prev[a] = oi
+        for v in succ[i]:
+            if finish > ready[v]:
+                ready[v] = finish
+            indeg[v] -= 1
+            if indeg[v] == 0:
+                feasible.append(v)
+    order = sorted(range(m), key=lambda j: (depart[j], agent_of[j], j))
+    return order, depart, arrive, walk_m, wait_s, agent_of, avail
+
+
+def _simultaneous_assignments(plan, num_agents, walk_speed_mps=None,
+                              time_limit=_SIMULTANEOUS_MAX_SECONDS,
+                              seed=20261214):
+    """Assign links to agents for simultaneous shortest-makespan execution.
+
+    The generated plan determines all links/fields (therefore AP).  This
+    scheduler only chooses a valid build order and which agent does each
+    link: every agent walks from its previous link origin, waits until the
+    link dependencies are finished (explicit ``wait_s``), and all agents
+    work in parallel.  Deterministic earliest-finish greedy is improved by
+    randomized multi-start within ``time_limit``.  Returns assignments in
+    the new build order and rewrites ``edge['order']`` accordingly.
+    """
+    graph = plan.graph
+    edges, origins, preds, succ = _simultaneous_precedences(plan)
+    m = len(edges)
+    count = max(1, int(num_agents))
+    if not m:
+        return []
+    speed = float(walk_speed_mps or _WALK_SPEED_MPS)
+    if not math.isfinite(speed) or speed <= 0:
+        speed = _WALK_SPEED_MPS
+    dists = plan.portals_dists.tolist()
+    best = _simultaneous_trial(
+        origins, preds, succ, dists, count, speed)
+
+    def metric(trial):
+        order, depart, arrive, walk_m, wait_s, agent_of, avail = trial
+        return (max(avail), sum(walk_m), sum(wait_s))
+
+    best_metric = metric(best)
+    deadline = time.time() + max(0.05, float(time_limit or 0.0))
+    rng = random.Random(int(seed or 0))
+    noise_levels = (8.0, 20.0, 45.0, 90.0, 160.0, 280.0)
+    trials = 0
+    no_improve = 0
+    while time.time() < deadline and trials < 6000:
+        noise = rng.choice(noise_levels)
+        cand = _simultaneous_trial(
+            origins, preds, succ, dists, count, speed, noise, rng)
+        cand_metric = metric(cand)
+        if cand_metric < best_metric:
+            best = cand
+            best_metric = cand_metric
+            no_improve = 0
+        else:
+            no_improve += 1
+        trials += 1
+        if no_improve >= 1500:
+            break
+    order, depart, arrive, walk_m, wait_s, agent_of, avail = best
+    # Rewrite build order: link['order'] follows chronological depart
+    # (ties keep agent/original order) and is a valid topological order.
+    for new_order, old_idx in enumerate(order):
+        graph.edges[edges[old_idx]]['order'] = new_order
+    assignments = []
+    for new_order, old_idx in enumerate(order):
+        origin, dest = edges[old_idx]
+        assignments.append({
+            'agent': int(agent_of[old_idx]),
+            'location': int(origin),
+            'link': int(dest),
+            'arrive': round(float(arrive[old_idx]), 3),
+            'depart': round(float(depart[old_idx]), 3),
+            'walk_m': float(walk_m[old_idx]),
+            'wait_s': round(float(wait_s[old_idx]), 3),
+        })
+    return assignments
+
+
 def _planar_chain_candidates(portals_gno, need, max_candidates=120,
                              samples=800):
     """
@@ -1643,33 +1832,61 @@ def run(portals_text, params, progress=None, outdir=None,
             path_first=bool(params.get('path_first', True)))
         print('[plan] field plans done in {0:.1f}s'.format(
             time.time() - t_gen), flush=True)
-    linear_reordered = False
-    if mode == 'bamboo':
-        # 竹笋的 link 顺序由几何依赖决定，不能再做线性重排；多人分配
-        # 仍按 _linear_assignments（route / round_robin）处理。
-        linear_reordered = True
-        print('[plan] bamboo order kept (no linear reorder)', flush=True)
-    elif bool(params.get('linear_order', True)):
+    agent_strategy = str(
+        params.get('agent_strategy', 'simultaneous') or 'simultaneous')
+    if agent_strategy == 'simultaneous':
+        #
+        # 多人同时行动：保留所选模式生成的全部 link/field（AP 不丢），
+        # 只求解满足依赖的最短工期排程与任务分配；允许中间等待，步行
+        # 配速由 walk_pace（分钟/公里）控制。
+        #
+        t_sim = time.time()
+        sim_budget = min(
+            _SIMULTANEOUS_MAX_SECONDS,
+            max(0.2, float(params.get('max_route_runtime', 60) or 0.2)))
         try:
-            linear_reordered = _linearize_build_order(
-                plan, int(params.get('build_segments', 10)))
-        except Exception as err:  # never fail the job over ordering
+            plan.assignments = _simultaneous_assignments(
+                plan, int(params.get('num_agents', 1)),
+                walk_speed_mps=_walk_speed_mps(params),
+                time_limit=sim_budget,
+                seed=params.get('seed', 20261214))
+            print('[plan] simultaneous schedule applied '
+                  '({0} links, {1:.2f}s)'.format(
+                      len(plan.graph.edges), time.time() - t_sim),
+                  flush=True)
+        except Exception as err:
             warnings.append(
-                '线性施工顺序重排失败：{0}（保持原顺序）。'.format(err))
-    if linear_reordered:
-        plan.assignments = _linear_assignments(
-            plan, int(params.get('num_agents', 1)),
-            str(params.get('agent_strategy', 'route')))
-        print('[plan] linear build order applied ({0} links)'.format(
-            len(plan.graph.edges)), flush=True)
+                '同时行动调度失败：{0}（回退按路线分段分配）。'.format(err))
+            plan.assignments = _linear_assignments(
+                plan, int(params.get('num_agents', 1)), 'route')
     else:
-        t_route = time.time()
-        plan.route_agents(
-            max_route_solutions=int(params.get('max_route_solutions', 1000)),
-            max_route_runtime=int(params.get('max_route_runtime', 60)),
-            progress=report)
-        print('[plan] agent routes done in {0:.1f}s'.format(
-            time.time() - t_route), flush=True)
+        linear_reordered = False
+        if mode == 'bamboo':
+            # 竹笋的 link 顺序由几何依赖决定，不能再做线性重排；多人分配
+            # 仍按 _linear_assignments（route / round_robin）处理。
+            linear_reordered = True
+            print('[plan] bamboo order kept (no linear reorder)', flush=True)
+        elif bool(params.get('linear_order', True)):
+            try:
+                linear_reordered = _linearize_build_order(
+                    plan, int(params.get('build_segments', 10)))
+            except Exception as err:  # never fail the job over ordering
+                warnings.append(
+                    '线性施工顺序重排失败：{0}（保持原顺序）。'.format(err))
+        if linear_reordered:
+            plan.assignments = _linear_assignments(
+                plan, int(params.get('num_agents', 1)), agent_strategy)
+            print('[plan] linear build order applied ({0} links)'.format(
+                len(plan.graph.edges)), flush=True)
+        else:
+            t_route = time.time()
+            plan.route_agents(
+                max_route_solutions=int(
+                    params.get('max_route_solutions', 1000)),
+                max_route_runtime=int(params.get('max_route_runtime', 60)),
+                progress=report)
+            print('[plan] agent routes done in {0:.1f}s'.format(
+                time.time() - t_route), flush=True)
     under_field_limit = params.get('under_field_limit', 2000)
     if under_field_limit is not None:
         under_field_limit = float(under_field_limit)

@@ -1993,7 +1993,7 @@
   function setParamInputs(defaults) {
     if (!defaults) return;
     ['num_agents', 'num_field_iterations', 'num_cpus', 'max_route_solutions',
-      'max_route_runtime'].forEach((key) => {
+      'max_route_runtime', 'walk_pace'].forEach((key) => {
       if (defaults[key] != null && $('#' + key)) $('#' + key).value = defaults[key];
     });
     if (defaults.under_field_limit != null) {
@@ -2410,13 +2410,14 @@
       max_route_solutions: num('max_route_solutions'),
       max_route_runtime: num('max_route_runtime'),
       under_field_limit: num('under_field_limit'),
+      walk_pace: num('walk_pace'),
       output_csv: $('#output_csv').checked,
       images: $('#images').checked,
       step_plots: $('#step_plots').checked,
       path_first: $('#path_first') ? $('#path_first').checked : true,
       mode: $('#mode').value || 'maximize',
       layers: $('#layers').value === 'max' ? 'max' : (Number($('#layers').value) || 3),
-      agent_strategy: $('#agent_strategy') ? $('#agent_strategy').value : 'route',
+      agent_strategy: $('#agent_strategy') ? $('#agent_strategy').value : 'simultaneous',
       zones_text: $('#zones') ? $('#zones').value.trim() : '',
       zones_blocked_text: $('#zones-blocked') ? $('#zones-blocked').value.trim() : '',
       start_vertices: $('#start-vertices') ? $('#start-vertices').value.trim() : '',
@@ -2451,13 +2452,20 @@
       try {
         const p = JSON.parse(form);
         ['num_agents', 'num_field_iterations', 'num_cpus',
-          'max_route_solutions', 'max_route_runtime', 'under_field_limit']
+          'max_route_solutions', 'max_route_runtime', 'under_field_limit',
+          'walk_pace']
           .forEach((key) => { if (p[key] != null) $('#' + key).value = p[key]; });
         ['output_csv', 'images', 'step_plots', 'path_first'].forEach((key) => {
           if (p[key] != null) $('#' + key).checked = !!p[key];
         });
         if (p.mode && $('#mode')) $('#mode').value = p.mode;
         if (p.layers != null && $('#layers')) $('#layers').value = p.layers;
+        // 旧版默认是 route；首次升级到同时行动时迁移一次，之后保留用户选择。
+        if (p.agent_strategy === 'route'
+          && !localStorage.getItem('maxfield.strategyMigrated')) {
+          p.agent_strategy = 'simultaneous';
+        }
+        localStorage.setItem('maxfield.strategyMigrated', '1');
         if (p.agent_strategy && $('#agent_strategy')) {
           $('#agent_strategy').value = p.agent_strategy;
         }
@@ -2484,7 +2492,7 @@
       applyPortalText($('#portals').value);
     });
     ['num_agents', 'num_field_iterations', 'num_cpus', 'max_route_solutions',
-      'max_route_runtime', 'under_field_limit'].forEach((id) => {
+      'max_route_runtime', 'under_field_limit', 'walk_pace'].forEach((id) => {
       $('#' + id).addEventListener('input', () => {
         if (id === 'under_field_limit') syncPresetFromLimit($('#' + id).value);
         saveForm();
@@ -3023,6 +3031,10 @@
     }
     const params = collectParams();
     if (!(params.num_agents >= 1)) { showError('探员数量至少为 1'); return; }
+    if (!(params.walk_pace >= 5 && params.walk_pace <= 60)) {
+      showError('步行配速需在 5–60 分钟/公里之间');
+      return;
+    }
     // 指定顶点的数量按模式校验（单顶点 1、双顶点 1–2、三顶点 1–3、最大化 3；竹笋不使用）。
     const sv = (params.start_vertices || '').split(/[,，、;；\n]+/).map(s => s.trim()).filter(Boolean);
     const svLimits = { single: [1, 1], dual: [1, 2], triple: [1, 3], bamboo: [0, 3], maximize: [3, 3] };
@@ -3253,14 +3265,21 @@
       { k: 'link 数', v: fmtInt(s.num_links), d: '每条 link 313 AP' },
       { k: 'field 数', v: fmtInt(s.num_fields), d: '每个 field 1250 AP' },
       { k: 'AP / portal', v: fmtInt(perPortal), d: '越高越好' },
-      { k: '单 agent 总长', v: (s.single_agent_length_m / 1000).toFixed(2), u: 'km',
-        d: '走完全程的步行距离（起点间距离）' },
+      { k: s.agent_strategy === 'simultaneous' ? '全员步行' : '单 agent 总长',
+        v: (((s.total_walk_m != null ? s.total_walk_m : s.single_agent_length_m) || 0) / 1000).toFixed(2), u: 'km',
+        d: s.agent_strategy === 'simultaneous'
+          ? `所有探员步行距离之和（配速 ${s.walk_pace != null ? s.walk_pace : (result.meta.params.walk_pace || 15)} 分钟/公里）`
+          : '走完全程的步行距离（起点间距离）' },
       { k: '建造耗时', v: fmtClock(s.build_time_s), d: '含并行探员的模拟耗时' },
+      { k: '总等待', v: fmtClock(s.total_wait_s || 0),
+        d: '同时行动时因依赖未满足而显式等待的累计秒数' },
       { k: '探员数', v: fmtInt(s.num_agents),
         d: s.num_agents > 1
           ? (s.agent_strategy === 'round_robin'
             ? '轮流协作：队伍一起走，一人一步'
-            : '按路线分段：每名探员负责连续一段')
+            : s.agent_strategy === 'simultaneous'
+              ? '同时行动：全部 link 并行调度，求最短总工期'
+              : '按路线分段：每名探员负责连续一段')
           : '同时施工的探员' },
       { k: '最多需 key', v: fmtInt(s.max_keys), d: '单个 portal 最多需要的 key' },
       { k: 'SBUL 总数', v: s.sbul_total != null ? fmtInt(s.sbul_total) : '—',
@@ -3351,10 +3370,11 @@
           <span class="paths">${esc(nameOf(a.o))} <span class="arrow">→</span> ${esc(nameOf(a.d))}
             <span class="muted"> · ${fmtMeters(result.links[a.order] ? result.links[a.order].length_m : 0)}</span>
             ${a.walk_m ? `<span class="walk"> · 步行 ${fmtMeters(a.walk_m)}</span>` : ''}
+            ${a.wait_s > 0.5 ? `<span class="walk"> · 等待 ${fmtClock(a.wait_s)}</span>` : ''}
           </span>
           <span class="meta">出发 ${fmtClock(a.arrive)}<br>完成 ${fmtClock(a.depart)}</span>
         </li>`).join('')}</ol>
-      <p class="muted small">时间相对计划开始；步行距离 = 从上一个 link 起点走到本 link 起点（玩家投完 link 仍站在起点）。</p>`;
+      <p class="muted small">时间相对计划开始；步行距离 = 从上一个 link 起点走到本 link 起点（玩家投完 link 仍站在起点）；等待 = 因 link 依赖未满足在原地等待的时间（计入出发时刻）。同时行动模式下各探员并行施工、按最短工期排程。</p>`;
     $$('[data-agent]', pane).forEach((btn) => {
       btn.addEventListener('click', () => {
         state.activeAgent = Number(btn.dataset.agent);
@@ -3555,7 +3575,10 @@
       const label = st === 'done' ? '✔ 完成' : st === 'failed' ? '✖ 失败'
         : st === 'canceled' ? '◼ 已取消' : st === 'running' ? '⏳ 计算中' : '… 排队';
       const s = job.stats || {};
-      const line2 = s.ap ? `${fmtInt(s.ap)} AP · ${fmtInt(s.num_links)} link · ${fmtInt(s.num_fields)} field` : '';
+      const mode = (job.params && job.params.mode) || s.mode || 'maximize';
+      const line2 = s.ap
+        ? `${modeLabel(mode)} · ${fmtInt(s.ap)} AP · ${fmtInt(s.num_links)} link · ${fmtInt(s.num_fields)} field`
+        : modeLabel(mode);
       return `<li data-job="${esc(job.id)}" data-state="${esc(st)}">
         <div class="meta"><span>${esc(label)} · ${esc(job.id)}</span>
           <span class="meta-right"><span>${esc(fmtTime(job.created_at))}</span>
