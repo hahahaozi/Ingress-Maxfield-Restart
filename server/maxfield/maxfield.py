@@ -74,7 +74,7 @@ def parse_portal_lines(lines, portal_list_name='portal list'):
 
     Supported line format::
 
-        Name ; <Intel URL or "lat,lon"> ; [keys] ; [SBUL] ; ...
+        Name ; <Intel URL or "lat,lon"> ; [keys] ; [SBUL] ; [MK] ; ...
 
     - The Intel URL may contain other query parameters after ``pll``
       (e.g. ``?pll=12.34,56.78&z=18``); only the ``pll=lat,lon`` pair is
@@ -93,7 +93,7 @@ def parse_portal_lines(lines, portal_list_name='portal list'):
     Returns: portals, warnings
       portals :: list of dictionaries
         Each dict has keys ``name``, ``lon``, ``lat``, ``keys``,
-        ``sbul``.
+        ``sbul``, ``more_keys``.
       warnings :: list of strings
         Non-fatal issues that were found while parsing.
 
@@ -126,6 +126,8 @@ def parse_portal_lines(lines, portal_list_name='portal list'):
         keys_seen = False
         sbul = False
         sbul_seen = False
+        more_keys = False
+        more_keys_seen = False
         for part in parts[1:]:
             part = part.strip()
             if not part or part.lower() == 'undefined':
@@ -175,6 +177,16 @@ def parse_portal_lines(lines, portal_list_name='portal list'):
                 sbul = True
                 sbul_seen = True
                 continue
+            #
+            # MoreKeys flag (the portal is a shared / abundant-key hub)
+            #
+            if part.lower() in ('mk', 'more_keys', 'morekeys'):
+                if more_keys_seen:
+                    raise PortalParseError(
+                        lineno, name, 'has multiple MoreKeys entries')
+                more_keys = True
+                more_keys_seen = True
+                continue
             raise PortalParseError(
                 lineno, name,
                 'is improperly formatted; unknown property: {0!r} '
@@ -216,7 +228,8 @@ def parse_portal_lines(lines, portal_list_name='portal list'):
             name = 'Portal {0}'.format(lineno)
         seen[key] = (lineno, name)
         portals.append({'name': name, 'lon': lon, 'lat': lat,
-                        'keys': keys, 'sbul': sbul})
+                        'keys': keys, 'sbul': sbul,
+                        'more_keys': more_keys})
     return portals, warnings
 
 
@@ -242,6 +255,7 @@ def read_portal_file(filename):
         'lat' the latitude in degrees
         'keys' the number of keys in hand for this portal
         'sbul' True if portal has SBUL
+        'more_keys' True if portal is a shared / abundant-key hub
     """
     with open(filename, 'r', encoding='utf-8') as fin:
         portals, warnings = parse_portal_lines(

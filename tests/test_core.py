@@ -98,6 +98,18 @@ class PortalParsingTest(unittest.TestCase):
         portals = read_portal_file(EXAMPLE)
         self.assertEqual(len(portals), 18)
 
+    def test_more_keys_flag_parsed(self):
+        text = ('A; pll=38.031796,-78.479439; 3; SBUL; mk\n'
+                'B; pll=38.031745,-78.478592; more_keys\n'
+                'C; pll=38.0315,-78.4773\n')
+        portals, warnings = parse_portal_text(text)
+        self.assertEqual(warnings, [])
+        self.assertTrue(portals[0]['more_keys'])
+        self.assertTrue(portals[1]['more_keys'])
+        self.assertFalse(portals[2]['more_keys'])
+        with self.assertRaises(PortalParseError):
+            parse_portal_text('D; pll=38.03,-78.47; mk; more_keys\n')
+
 
 class CsvImportTest(unittest.TestCase):
 
@@ -123,6 +135,18 @@ class CsvImportTest(unittest.TestCase):
         self.assertEqual([p['keys'] for p in portals], [2, 0, 1])
         self.assertTrue(portals[0]['sbul'])
         self.assertFalse(portals[1]['sbul'])
+
+    def test_more_keys_csv_roundtrip(self):
+        raw = ('name,lat,lon,more_keys\n'
+               'A,38.03,-78.47,mk\n'
+               'B,38.04,-78.48,1\n'
+               'C,38.05,-78.49,\n')
+        result = csvimport.parse_portal_csv(raw, 'mk.csv')
+        portals, _ = parse_portal_text(result['portals_text'])
+        self.assertEqual([p['more_keys'] for p in portals], [True, True, False])
+        from server.planbuild import _portals_text
+        portals2, _ = parse_portal_text(_portals_text(portals))
+        self.assertEqual([p['more_keys'] for p in portals2], [True, True, False])
 
     def test_intel_url_column(self):
         raw = ('Name,Intel URL\n'
@@ -258,6 +282,48 @@ class PlanBuildTest(unittest.TestCase):
                 'params': {'mode': 'bamboo', 'layers': 2},
             })
         self.assertEqual(res.status_code, 400, res.text)
+
+    def test_bamboo_layers_max_and_7_accepted(self):
+        from fastapi.testclient import TestClient
+        from server.app import create_app
+        params = {
+            'mode': 'bamboo',
+            'layers': 'max',
+            'num_agents': 1,
+            'num_cpus': 1,
+            'output_csv': False,
+            'images': False,
+            'step_plots': False,
+            'bamboo_time_limit': 30,
+        }
+        result = run(self._bamboo_text(3), params)
+        self.assertEqual(result['stats']['layers'], 3)
+        with TestClient(create_app(ROOT)) as client:
+            res = client.post('/api/plan', json={
+                'portals': self._bamboo_text(3),
+                'params': {'mode': 'bamboo', 'layers': 8},
+            })
+        self.assertEqual(res.status_code, 400, res.text)
+        self.assertIn('3 到 7', res.text)
+
+    def test_more_keys_shared_key_prep(self):
+        marked = '\n'.join(
+            line + '; mk' for line in self.text.splitlines())
+        params = {
+            'num_agents': 2,
+            'num_field_iterations': 10,
+            'num_cpus': 1,
+            'output_csv': False,
+            'images': False,
+            'step_plots': False,
+        }
+        result = run(marked, params)
+        for portal in result['portals']:
+            self.assertTrue(portal['more_keys'])
+        for row in result['key_prep']:
+            self.assertTrue(row['more_keys'])
+            self.assertEqual(row['remaining'], 0)
+        self.assertTrue(all(len(items) == 0 for items in result['agent_keys']))
 
     def test_small_plan_is_consistent_and_json_safe(self):
         params = {

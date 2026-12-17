@@ -48,6 +48,7 @@ _INTEL_KEYS = {
 }
 _KEYS_KEYS = {'keys', 'key', '钥匙', 'key数'}
 _SBUL_KEYS = {'sbul', 'bul', 'sbulflag', 'scout'}
+_MORE_KEYS = {'morekeys', 'mk', 'morekey', '多key'}
 
 _HEADER_FIELDS = [
     ('name', _NAME_KEYS),
@@ -57,6 +58,7 @@ _HEADER_FIELDS = [
     ('intel', _INTEL_KEYS),
     ('keys', _KEYS_KEYS),
     ('sbul', _SBUL_KEYS),
+    ('more_keys', _MORE_KEYS),
 ]
 
 _SEMICOLON_RE = re.compile(r'[;#]')
@@ -254,7 +256,7 @@ def _detect_columns(rows):
     return {'name': _name_column(sample, excluded), 'lat': lat_col, 'lon': lon_col}
 
 
-def _format_portal(name, lat, lon, keys, sbul):
+def _format_portal(name, lat, lon, keys, sbul, more_keys=False):
     """Build one canonical portal line for ``parse_portal_text``."""
     name = _SEMICOLON_RE.sub(' ', str(name or '')).strip()
     if not name:
@@ -264,6 +266,8 @@ def _format_portal(name, lat, lon, keys, sbul):
         line += '; {0}'.format(int(keys))
     if sbul:
         line += '; SBUL'
+    if more_keys:
+        line += '; MK'
     return line
 
 
@@ -412,7 +416,11 @@ def parse_portal_csv(source, filename=''):
         sbul = _norm(sbul_cell) in {
             'sbul', 'bul', 'sbulflag', '1', 'yes', 'true', 'y', '是',
         } if sbul_cell else False
-        lines.append(_format_portal(name, lat, lon, keys, sbul))
+        more_keys_cell = cell('more_keys')
+        more_keys = _norm(more_keys_cell) in {
+            'morekeys', 'mk', 'morekey', '1', 'yes', 'true', 'y', '是',
+        } if more_keys_cell else False
+        lines.append(_format_portal(name, lat, lon, keys, sbul, more_keys))
 
     if not lines:
         raise ValueError('CSV 里没有解析出任何 portal（共 {0} 行数据）'.format(
@@ -434,7 +442,8 @@ def parse_portal_csv(source, filename=''):
                 len(portals)))
 
     canonical = '\n'.join(
-        _format_portal(p['name'], p['lat'], p['lon'], p['keys'], p['sbul'])
+        _format_portal(p['name'], p['lat'], p['lon'], p['keys'], p['sbul'],
+                       p.get('more_keys', False))
         for p in portals)
     return {
         'portals_text': canonical,

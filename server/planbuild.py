@@ -683,6 +683,7 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
             'y': _as_float(plan.portals_mer[i, 1]),
             'keys': _as_int(portal['keys']),
             'sbul': bool(portal['sbul']),
+            'more_keys': bool(portal.get('more_keys')),
             'in_degree': _as_int(graph.in_degree(i)),
         })
     #
@@ -720,12 +721,15 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
     for i, portal in enumerate(plan.portals):
         needed = _as_int(graph.in_degree(i))
         have = _as_int(portal['keys'])
+        more_keys = bool(portal.get('more_keys'))
         key_prep.append({
             'portal': i,
             'name': portal['name'],
             'needed': needed,
             'have': have,
-            'remaining': max(0, needed - have),
+            'more_keys': more_keys,
+            # MoreKeys 视为多人共享 key 池：key 已备足，不再计入待准备。
+            'remaining': 0 if more_keys else max(0, needed - have),
         })
     #
     # Ownership preparation, following the "first link" logic of
@@ -755,6 +759,9 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
                         if ass['agent'] == agent]
         items = []
         for i, portal in enumerate(plan.portals):
+            # MoreKeys 点的 key 由共享 key 池提供，不摊到单个探员头上。
+            if portal.get('more_keys'):
+                continue
             count = destinations.count(i)
             if count > 0:
                 items.append({'portal': i,
@@ -1385,6 +1392,8 @@ def _portals_text(items):
             line += '; {0}'.format(int(p['keys']))
         if p.get('sbul'):
             line += '; SBUL'
+        if p.get('more_keys'):
+            line += '; MK'
         lines.append(line)
     return '\n'.join(lines)
 
@@ -1523,14 +1532,24 @@ def run(portals_text, params, progress=None, outdir=None,
         #
         # 竹笋（完全多重 / Homogeneous fields）：外层三角形 ABC 内递归取
         # 中心点 P，连 PA/PB/PC 并递归三个子三角形，使外层三角形内均匀
-        # 覆盖 N 层 field。链接方向由出度上限（8/24）与 2km under-field
-        # 规则共同决定。
+        # 覆盖 N 层 field。层数由参考 HCF 思路的位集 DP 求出（3–7 层，
+        # 支持 'max' 自动取最大可行层数）。链接方向由单 portal 出度上限
+        # （40 条）与 2km under-field 规则共同决定。
         #
         if zones:
             warnings.append('竹笋按几何递归自动生成，区域约束不参与；已忽略。')
-        layers = int(params.get('layers', 3))
-        if not 3 <= layers <= 6:
-            raise ValueError('竹笋层数必须在 3 到 6 之间。')
+        raw_layers = params.get('layers', 3)
+        if isinstance(raw_layers, str) and raw_layers.strip().lower() in (
+                'max', 'auto', 'maximum'):
+            layers = 'max'
+        else:
+            try:
+                layers = int(raw_layers)
+            except (TypeError, ValueError):
+                raise ValueError(
+                    '竹笋层数必须是 3 到 7 之间的整数，或 max（最大）。')
+            if not 3 <= layers <= 7:
+                raise ValueError('竹笋层数必须在 3 到 7 之间（或 max）。')
         under_limit = params.get('under_field_limit', 2000)
         if under_limit is not None:
             under_limit = float(under_limit)
@@ -1545,9 +1564,13 @@ def run(portals_text, params, progress=None, outdir=None,
                 seed=params.get('seed', 20261214))
         except BambooError as exc:
             raise ValueError('无法生成竹笋方案：{0}'.format(exc))
+        if layers == 'max':
+            warnings.append(
+                '竹笋层数取最大：几何 DP 找到 {0} 层（3–7 层范围内）。'
+                .format(info['layers']))
         print('[plan] bamboo built in {0:.1f}s (layers={1} links={2} '
               'fields={3})'.format(
-                  time.time() - t_bam, layers, len(info['order']),
+                  time.time() - t_bam, info['layers'], len(info['order']),
                   sum(len(f) for f in info['fields'])), flush=True)
     elif start_sel:
         #

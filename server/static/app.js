@@ -148,6 +148,7 @@
       let lon = null;
       let keys = 0;
       let sbul = false;
+      let more_keys = false;
       let name = null;
       line.split(';').forEach((colRaw) => {
         const col = colRaw.trim();
@@ -161,6 +162,7 @@
         m = col.match(/^keys(\d+)$/i);
         if (m) { keys = Number(m[1]); return; }
         if (/^sbul$/i.test(col)) { sbul = true; return; }
+        if (/^(mk|more_keys|morekeys)$/i.test(col)) { more_keys = true; return; }
         if (name === null) name = col;
       });
       if (lat == null || lon == null) {
@@ -175,7 +177,7 @@
       if (seen.has(gkey)) { warnings.push(`重复 portal：${line}`); return; }
       seen.add(gkey);
       portals.push({
-        i: portals.length, lat, lon, keys, sbul,
+        i: portals.length, lat, lon, keys, sbul, more_keys,
         name: name || `portal[${portals.length}]`,
       });
     });
@@ -937,7 +939,7 @@
         this.planeZoom = Number.isInteger(map.zoom) ? map.zoom : 18;
         this.portals = result.portals.map((p) => ({
           x: p.x, y: p.y, lat: p.lat, lon: p.lon, name: p.name,
-          keys: p.keys, sbul: p.sbul, in_degree: p.in_degree, i: p.i,
+      keys: p.keys, sbul: p.sbul, more_keys: p.more_keys, in_degree: p.in_degree, i: p.i,
         }));
       } else if (portals && portals.length) {
         let lon = 0;
@@ -951,7 +953,7 @@
           const xy = this.lonLatToPlane(p.lon, p.lat);
           return {
             x: xy[0], y: xy[1], lat: p.lat, lon: p.lon, name: p.name,
-            keys: p.keys, sbul: p.sbul, in_degree: 0, i: p.i,
+            keys: p.keys, sbul: p.sbul, more_keys: p.more_keys, in_degree: 0, i: p.i,
           };
         });
       } else {
@@ -1812,7 +1814,7 @@
       const linksOut = links.filter((l) => l.o === best.i).length;
       tip.innerHTML = `<b>${esc(best.name)}</b><br>
         <span class="k">keys</span> ${fmtInt(best.keys)} ·
-        <span class="k">in-degree</span> ${fmtInt(best.in_degree)} ${best.sbul ? '· SBUL' : ''}
+        <span class="k">in-degree</span> ${fmtInt(best.in_degree)} ${best.sbul ? '· SBUL' : ''}${best.more_keys ? ' · MoreKeys' : ''}
         <br>
         <span class="k">links in</span> ${fmtInt(linksIn)} ·
         <span class="k">links out</span> ${fmtInt(linksOut)}<br>
@@ -2413,7 +2415,7 @@
       step_plots: $('#step_plots').checked,
       path_first: $('#path_first') ? $('#path_first').checked : true,
       mode: $('#mode').value || 'maximize',
-      layers: Number($('#layers').value) || 5,
+      layers: $('#layers').value === 'max' ? 'max' : (Number($('#layers').value) || 3),
       agent_strategy: $('#agent_strategy') ? $('#agent_strategy').value : 'route',
       zones_text: $('#zones') ? $('#zones').value.trim() : '',
       zones_blocked_text: $('#zones-blocked') ? $('#zones-blocked').value.trim() : '',
@@ -2427,7 +2429,7 @@
   }
 
   function syncModeInputs() {
-    // 竹笋层数（3–6）仅竹笋模式显示；其它模式不显示。
+    // 竹笋层数（3–7 / 最大）仅竹笋模式显示；其它模式不显示。
     const mode = $('#mode').value || 'maximize';
     const wrap = $('#layers-wrap');
     if (wrap) wrap.hidden = mode !== 'bamboo';
@@ -3081,7 +3083,8 @@
   async function loadResult(result) {
     state.result = result;
     const portals = result.portals.map((p) => ({
-      i: p.i, lat: p.lat, lon: p.lon, keys: p.keys, sbul: p.sbul, name: p.name,
+      i: p.i, lat: p.lat, lon: p.lon, keys: p.keys, sbul: p.sbul,
+      more_keys: p.more_keys, name: p.name,
     }));
     state.portals = portals;
     map.setData(portals, result);
@@ -3236,7 +3239,7 @@
         const n = m.get(k.portal) || 0;
         return `<td class="${n ? 'k-keys' : 'muted'}">${n ? fmtInt(n) : '—'}</td>`;
       }).join('');
-      return `<tr><td>${esc(k.name)}</td><td>${fmtInt(k.needed)}</td><td>${fmtInt(k.have)}</td>`
+      return `<tr><td>${esc(k.name)}</td><td class="${k.more_keys ? 'k-keys' : 'muted'}">${k.more_keys ? 'MoreKeys' : '—'}</td><td>${fmtInt(k.needed)}</td><td>${fmtInt(k.have)}</td>`
         + `<td class="${k.remaining ? 'warn' : 'muted'}">${fmtInt(k.remaining)}</td>${cells}</tr>`;
     }).join('');
     const totals = perAgent.map((m) => {
@@ -3251,11 +3254,12 @@
       ${chips(result.ownership.incoming, 'in')}
       <h3 class="block">key 准备（按 portal，多人协作按探员分列）</h3>
       <div class="table-wrap"><table class="grid">
-        <thead><tr><th>portal</th><th>需要</th><th>现有</th><th>待准备</th>${agentHeads}</tr></thead>
+        <thead><tr><th>portal</th><th>MoreKeys</th><th>需要</th><th>现有</th><th>待准备</th>${agentHeads}</tr></thead>
         <tbody>${rows}
-          <tr class="total-row"><td>合计</td><td></td><td></td><td></td>${totals}</tr>
+          <tr class="total-row"><td>合计</td><td></td><td></td><td></td><td></td>${totals}</tr>
         </tbody>
       </table></div>
+      <p class="muted small">MoreKeys（输入里写 <code>mk</code>）表示多人共享 key 池：该 portal 的 key 视为已备足，不计入「待准备」和单个探员的携带清单。</p>
       <h3 class="block">各探员负责携带的 key</h3>`;
     if (!result.agent_keys.length) html += '<p class="muted small">无</p>';
     result.agent_keys.forEach((items, idx) => {

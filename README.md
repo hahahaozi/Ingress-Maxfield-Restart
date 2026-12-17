@@ -56,7 +56,7 @@ Maxfield 的目标：**AP 最大、单 portal 需要的 key 最少、总施工�
 
 ### 2.1 读取 portal 与几何
 
-`server/maxfield/maxfield.py` 解析 portal 文件（`;` 分隔，`名字; intel URL; [keys]; [SBUL]`），
+`server/maxfield/maxfield.py` 解析 portal 文件（`;` 分隔，`名字; intel URL; [keys]; [SBUL]; [mk]`），
 把经纬度投影成平面米制坐标（gnomonic 投影，`geometry.py`），并算出任意两点的球面距离矩阵。
 link 距离上限 `_LINK_RANGE = 2000m`，link 必须满足「不交叉、不穿过已有 link」。
 
@@ -89,7 +89,8 @@ link 距离上限 `_LINK_RANGE = 2000m`，link 必须满足「不交叉、不穿
 
 单探员直接走 trivial 顺序，不调 OR-Tools。产出的 `assignments` 是「第几号探员、何时到、何时走、
 抛哪条 link」的完整清单；`key_prep` 计算每个 portal 需要多少 key、手里已有多少、还缺多少；
-`agent_keys` 按探员拆分要携带的 key。
+`agent_keys` 按探员拆分要携带的 key。portal 带 `mk`（MoreKeys）时视为多人共享 key 池：
+该 portal 的 key 视为已备足，不计入 `key_prep.remaining` 和 `agent_keys`。
 
 当开启「路径优先」（`path_first`，默认开）时，改用 `_linear_assignments`：队伍沿同一条线性路线一起走，
 link 按 0,1,2,0,1,2… 轮流分给各探员（**不是**把路线切成 N 段各走一段）；时间轴按全局进度推进
@@ -216,7 +217,7 @@ docker run -d -p 8000:8000 -v maxfield-data:/app/data ingress-maxfield
   "max_route_runtime": 60,       // 路由搜索时限（秒）
   "under_field_limit": 2000,     // 面下方 link 长度上限（米，0=关闭检测）
   "mode": "maximize",            // maximize / single / dual / triple / bamboo
-  "layers": 3,                   // 仅 bamboo：竹笋层数 3–6
+  "layers": 3,                   // 仅 bamboo：竹笋层数 3–7 或 "max"
   "bamboo_time_limit": 120,      // 仅 bamboo：几何求解时限（秒）
   "zones_text": "",              // 可选「允许串区」：每行「区域名: portal 名, …」（软偏好，允许跨区）
   "zones_blocked_text": "",      // 可选「禁止串区」：每行「区域名: portal 名, …」（软提醒：施工顺序跨区计数）
@@ -227,7 +228,7 @@ docker run -d -p 8000:8000 -v maxfield-data:/app/data ingress-maxfield
 }
 ```
 
-portal 文本每行一个，推荐 `pll=纬度,经度`（也支持 `名字; intel URL; keys; SBUL` 的完整格式，
+portal 文本每行一个，推荐 `pll=纬度,经度`（也支持 `名字; intel URL; keys; SBUL; mk` 的完整格式，
 见 `README.upstream.md`）：
 
 ```
@@ -243,7 +244,7 @@ pll=38.031745,-78.478592
 - 表头不区分大小写，忽略空格/下划线/连字符：`name` / `Portal Name` / `名称`；
   `lat` / `latitude` / `纬度`；`lon` / `lng` / `long` / `longitude` / `经度`；
   `coordinates` / `latlon` / `坐标`（单列存 `lat,lon`）；`intel url` / `url` / `link`（含 `pll=...`）；
-  `keys`；`sbul`。
+  `keys`；`sbul`；`mk` / `more_keys`（MoreKeys 共享 key 标记）。
 - 无表头的 `名称,纬度,经度` 三列文件也能识别；更宽的导出（如 `guid,name,lat,lon`，
   带引号名称、经纬度在任意两列）会按数据自动嗅探；`name; lat,lon; keys` 这种
   分号格式也支持；分隔符自动判断（逗号/分号/制表符/竖线）；
@@ -295,7 +296,7 @@ pip install httpx2   # starlette 1.10 的 TestClient 依赖 httpx2
 | 单顶点多重 | 分裂点从「距三角形一个顶点最近的 3 个内部 portal」中随机选 | 嵌套 field 沿该顶点共享顶点，形成顶点链 |
 | 双顶点多重 | 分裂点从「距对边中点最近的 3 个内部 portal」中随机选 | 子 field 共享一条边，形成边链（双层嵌套） |
 | 三顶点多重 | 分裂点从「距质心最近的 3 个内部 portal」中随机选 | 三层近似同构，嵌套方向居中 |
-| 竹笋（完全多重） | 递归中心点细分（HCF，参考 Konano/Ingress-Field-Design） | 外层三角形内均匀覆盖 N 层 field（N=3–6）；按 8/24 出度与 2km under-field 规则定向 |
+| 竹笋（完全多重） | 递归中心点细分（HCF，参考 Konano/Ingress-Field-Design） | 外层三角形内均匀覆盖 N 层 field（N=3–7 或 max）；按 40 出度与 2km under-field 规则定向 |
 
 > 单/双/三顶点模式取「最近 3 个之一随机」而不是固定取最近的一个：固定选择在高密度
 > Po 群（如 60 个随机点）下会因个别 splitter 收尾冲突触发大量全量重建，实测 dual 模式
@@ -307,10 +308,10 @@ pip install httpx2   # starlette 1.10 的 TestClient 依赖 httpx2
 - 结构：外层三角形 ABC 内取中心 portal P，连 PA/PB/PC 得到三个子三角形，按同法递归
   细分到 N 层，使外层三角形内每处被 N 层 field 均匀覆盖；完全竹笋所需数量：
   `portal = 3 + (3^(N-1)-1)/2`，`link = 3*(3^(N-1)+1)/2`，`field = (3^N-1)/2`
-  （3 重 7/15/13，4 重 16/42/40，5 重 43/123/121，6 重 124/366/364）；
+  （3 重 7/15/13，4 重 16/42/40，5 重 43/123/121，6 重 124/366/364，7 重 367/1095/1093）；
 - 实现位于 `server/maxfield/bamboo.py`：从实际 portal 中搜索合法外层三角形与递归中心
-  （中心必须严格在子三角形内部），并为每条边选择施工起点，使普通 portal 起点 link ≤ 8
-  （带 SBUL ≤ 24），且起点位于已有 field 内时 link ≤ 2km（长边只能由外层顶点出发）；
+  （中心必须严格在子三角形内部），并用最大流为每条边选择施工起点，使每个 portal 起点
+  link ≤ 40，且起点位于已有 field 内时 link ≤ 2km（长边只能由外层顶点出发）；
 - 竹笋是确定性几何求解，不使用 `num_field_iterations`、`start_vertices`、区域约束；
   找不到满足层数的结构时任务报错并说明原因（不降级）；`bamboo_time_limit` 默认 120 秒；
 - 单/双/三顶点模式仍是启发式模板：改变嵌套形状、共享顶点/边、link 顺序与 key 需求。
@@ -319,7 +320,7 @@ pip install httpx2   # starlette 1.10 的 TestClient 依赖 httpx2
 「预计剩余时间」和「预计完成时间（本机时间）」，进度超过 1% 后才估算；进度按阶段映射（解析→场生成→路线→校验），ETA 仅供参考。
 
 API：`params.mode` ∈ `maximize` / `single` / `dual` / `triple` / `bamboo`；
-`bamboo` 必选 `params.layers`（3–6），可选 `params.bamboo_time_limit`（秒，默认 120）。
+`bamboo` 必选 `params.layers`（3–7 的整数或 `"max"`），可选 `params.bamboo_time_limit`（秒，默认 120）。
 结果 `stats.mode`、`stats.layers`（嵌套层数）与 `warnings` 回显实际模式与忽略项提示。
 
 ## 11. 路线图

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ingress Maxfield · 计划生成器</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpolygon points='32,4 60,32 32,60 4,32' fill='none' stroke='%237c5cff' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23ff6ec7'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css?v=25">
+<link rel="stylesheet" href="/static/style.css?v=26">
 </head>
 <body>
 <header class="topbar">
@@ -26,10 +26,10 @@
     <form id="plan-form" autocomplete="off">
       <div class="field" id="portal-field">
         <label for="portals">Portal 列表
-          <span class="hint">每一行一个 <code>pll=纬度,经度</code>，可带 <code>keys=数量</code>、<code>sbul</code>；也可以直接上传文件（CSV / TXT）</span>
+          <span class="hint">每一行一个 <code>pll=纬度,经度</code>，可带 <code>keys=数量</code>、<code>sbul</code>、<code>mk</code>（MoreKeys 共享 key）；也可以直接上传文件（CSV / TXT）</span>
         </label>
         <textarea id="portals" spellcheck="false" wrap="off"
-placeholder="pll=25.0330,121.5654; keys=2; sbul
+placeholder="pll=25.0330,121.5654; keys=2; sbul; mk
 pll=25.0478,121.5319
 pll=25.0330,121.5049; keys=1
 pll=24.9936,121.5200"></textarea>
@@ -62,7 +62,7 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
 
       <fieldset class="params">
         <legend>计算参数</legend>
-        <label class="span2">生成模式<span class="tip" tabindex="0" aria-label="模式说明">!<span class="tip-body">当前定位最大化：经典 Maxfield 随机搜索，AP 优先（默认）。<br><br>多重模式会引导 field 分裂时的“插入 portal”选择：<br>· 单顶点多重：优先在共享顶点附近插入，形成单顶点嵌套；<br>· 双顶点多重：优先在对面边附近插入，形成共享边的嵌套；<br>· 三顶点多重：优先插在面形心附近，三层嵌套更均衡；<br>· 竹笋：选外层三角形后递归取中心点连三顶点，把子三角形继续细分，使外层三角形内均匀覆盖 N 层 field（N 可选 3–6 重，见下方「竹笋 几重」）；会自动选起点方向并遵守 8/24 出度与 2km under-field 规则，不使用指定顶点与区域约束。</span></span>
+        <label class="span2">生成模式<span class="tip" tabindex="0" aria-label="模式说明">!<span class="tip-body">当前定位最大化：经典 Maxfield 随机搜索，AP 优先（默认）。<br><br>多重模式会引导 field 分裂时的“插入 portal”选择：<br>· 单顶点多重：优先在共享顶点附近插入，形成单顶点嵌套；<br>· 双顶点多重：优先在对面边附近插入，形成共享边的嵌套；<br>· 三顶点多重：优先插在面形心附近，三层嵌套更均衡；<br>· 竹笋：选外层三角形后递归取中心点连三顶点，把子三角形继续细分，使外层三角形内均匀覆盖 N 层 field（N 可选 3–7 重或「最大」，见下方「竹笋 几重」）；每 portal 出度上限 40，长边只能由外层顶点出发并遵守 2km under-field 规则，不使用指定顶点与区域约束。</span></span>
           <select id="mode">
             <option value="maximize">当前定位最大化</option>
             <option value="single">单顶点多重</option>
@@ -71,12 +71,14 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
             <option value="bamboo">竹笋（完全多重）</option>
           </select>
         </label>
-        <label id="layers-wrap" class="span2" hidden>竹笋 几重<span class="tip" tabindex="0" aria-label="竹笋 几重说明">!<span class="tip-body">选择竹笋时生效：竹笋层数（3–6）。<br><br>竹笋会递归把每个三角形用中心点拆成三个子三角形；层数 N 表示外层三角形内均匀覆盖 N 层 field。所需 portal 数：3 重 7 个、4 重 16 个、5 重 43 个、6 重 124 个（几何不满足时会失败并说明原因）。<br><br>每条 link 的起点会自动按 8/24 出度上限和 2km under-field 规则选择；长边只能由外层顶点出发。</span></span><span class="hint">竹笋层数 3–6</span>
+        <label id="layers-wrap" class="span2" hidden>竹笋 几重<span class="tip" tabindex="0" aria-label="竹笋 几重说明">!<span class="tip-body">选择竹笋时生效：竹笋层数（3–7，或「最大」自动取几何可容纳的最高层数）。<br><br>竹笋会递归把每个三角形用中心点拆成三个子三角形；层数 N 表示外层三角形内均匀覆盖 N 层 field。所需 portal 数：3 重 7 个、4 重 16 个、5 重 43 个、6 重 124 个、7 重 367 个（几何不满足时会失败并说明原因）。<br><br>每条 link 的起点会自动按每 portal 40 出度上限和 2km under-field 规则选择；长边只能由外层顶点出发。7 重求解较慢（可能需要 1–2 分钟，请把竹笋时间预算调大）。</span></span><span class="hint">竹笋层数 3–7 / 最大</span>
           <select id="layers">
             <option value="3" selected>3 重</option>
             <option value="4">4 重</option>
             <option value="5">5 重</option>
             <option value="6">6 重</option>
+            <option value="7">7 重</option>
+            <option value="max">最大（自动）</option>
           </select>
         </label>
         <label class="span2">允许串区<span class="tip" tabindex="0" aria-label="允许串区说明">!<span class="tip-body">可选。每行一个区域：「区域名: portal 名, portal 名 …」。<br><br>作用：优先让同一个 field 的三角形顶点落在同一区域（软偏好，不是硬限制）；跨区 link 会在概况里统计并提醒。<br><br>portal 名要能在左侧列表里找到；同一个 portal 不要分配给两个区域（也不要和「禁止串区」重复）。</span></span>
@@ -349,7 +351,6 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
   </div>
 </div>
 
-<script src="/static/app.js?v=55"></script>
+<script src="/static/app.js?v=56"></script>
 </body>
 </html>
-

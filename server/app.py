@@ -43,7 +43,7 @@ from .maxfield.maxfield import (PortalParseError, __version__,
                                 parse_portal_text)
 from .planbuild import (_merge_zones, _parse_start_vertices, _parse_zones)
 
-SERVER_VERSION = '1.7.0'
+SERVER_VERSION = '1.7.2'
 
 MAX_PORTALS_TEXT = 200_000
 
@@ -137,13 +137,18 @@ def _mode_param(params):
 
 def _layers_param(params):
     value = params.get('layers', DEFAULT_PARAMS['layers'])
+    if isinstance(value, str) and value.strip().lower() in (
+            'max', 'auto', 'maximum'):
+        return 'max'
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise HTTPException(400, '参数 layers 必须是数值')
+        raise HTTPException(
+            400, '参数 layers 必须是 3 到 7 的整数，或 max（最大）')
     if float(value) != int(value):
         raise HTTPException(400, '参数 layers 必须是数值')
     value = int(value)
-    if not 3 <= value <= 6:
-        raise HTTPException(400, '参数 layers 必须在 3 到 6 之间')
+    if not 3 <= value <= 7:
+        raise HTTPException(
+            400, '参数 layers 必须在 3 到 7 之间（或 max）')
     return value
 
 

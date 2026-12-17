@@ -1,7 +1,8 @@
 # 开发路线图（Roadmap）
 
-> 当前版本 **v1.7.0**（后端 `SERVER_VERSION`，基于 maxfield 4.1.0）。已交付：单/双/三顶点
-> 启发式多重、竹笋/完全多重（递归中心点细分，3–6 重可选，v1.7.0 起替代已移除的完美多重）、
+> 当前版本 **v1.7.2**（后端 `SERVER_VERSION`，基于 maxfield 4.1.0）。已交付：单/双/三顶点
+> 启发式多重、竹笋/完全多重（递归中心点细分，3–7 重或 max 可选，v1.7.0 起替代已移除的完美多重）、
+> MoreKeys（`mk`）多人共享 key 预处理（v1.7.2）、
 > 多探员同行轮流协作、
 > CSV/TXT/Intel URL 导入、区域约束（允许串区 / 禁止串区）、底图/高对比配色/分步播放/GIF、
 > AI 参数助手（OpenAI 兼容 + Anthropic Messages）、地图选区编辑栏（矩形/多边形/圆形 +
@@ -9,8 +10,8 @@
 > v1.6.0 起移除 OSRM 路线/行程（用户判断达不到设想目标）。
 >
 > **v1.7.0 竹笋更新**：完美多重（`perfect.py` 与前端预估）已删除，改为 `server/maxfield/bamboo.py`
-> 实现的竹笋（完全多重 / HCF，参考 Konano/Ingress-Field-Design）：`mode=bamboo` + `layers=3..6`，
-> 按 8/24 出度与 2km under-field 规则定向；不使用指定顶点、区域约束、随机迭代。下方目标中
+> 实现的竹笋（完全多重 / HCF，参考 Konano/Ingress-Field-Design）：`mode=bamboo` + `layers=3..7` 或 `max`，
+> 按 40 出度与 2km under-field 规则定向；不使用指定顶点、区域约束、随机迭代。下方目标中
 > 关于完美多重/旧式 3–6 重链式收缩的记录仅作历史。
 >
 > 状态总览：

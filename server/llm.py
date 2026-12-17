@@ -58,7 +58,8 @@ Rules:
 - Only include the keys the user actually expressed an intent about.
 - Allowed keys and ranges:
   mode: one of maximize, single, dual, triple, bamboo
-  layers: integer 3..6 (bamboo layers; only with mode=bamboo)
+  layers: integer 3..7 or "max" (bamboo layers; only with mode=bamboo;
+    "max" lets the planner pick the largest achievable layer count)
   num_agents: integer 1..40 (number of agents building together)
   num_field_iterations: integer 1..100000 (search effort)
   num_cpus: integer 1..32 (parallel workers)
@@ -98,7 +99,7 @@ Rules:
 - Never invent portal coordinates and never output a portal list.
 - If a request is ambiguous, omit the ambiguous keys and explain briefly.
 - "竹笋" / "bamboo" / "homogeneous fields" / "N 重竹笋" means mode=bamboo
-  with layers=N (3..6): pick an outer triangle and recursively connect an
+  with layers=N (3..7, or "max" for the maximum): pick an outer triangle and recursively connect an
   interior portal to the three vertices, splitting each triangle into
   three until every point inside the outer triangle is covered by N
   fields uniformly.
@@ -367,11 +368,15 @@ def _clean_params(raw):
                 raise InvalidParams('未知的生成模式：{0}'.format(value))
             clean[key] = value
         elif key == 'layers':
-            if isinstance(value, bool) or not isinstance(value, int):
-                raise InvalidParams('参数 layers 应为整数')
-            if not 3 <= value <= 6:
-                raise InvalidParams('参数 layers 需在 3 到 6 之间')
-            clean[key] = value
+            if isinstance(value, str) and value.strip().lower() in (
+                    'max', 'auto', 'maximum'):
+                clean[key] = 'max'
+            elif isinstance(value, bool) or not isinstance(value, int):
+                raise InvalidParams('参数 layers 应为 3 到 7 的整数或 max')
+            elif not 3 <= value <= 7:
+                raise InvalidParams('参数 layers 需在 3 到 7 之间（或 max）')
+            else:
+                clean[key] = value
         elif key == 'build_segments':
             if isinstance(value, bool) or not isinstance(value, int):
                 raise InvalidParams('参数 build_segments 应为整数')
