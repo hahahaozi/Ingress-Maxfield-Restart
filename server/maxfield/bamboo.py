@@ -285,7 +285,11 @@ def _root_candidates(levels, layer, n, x, y, left, seed,
                         reservoir[k] = tri
     out = []
     out_set = set()
-    for _, tri in sorted(small, key=lambda it: -it[0]):
+    # Prefer the largest outer triangles first: this matches the mature
+    # "outer-most vertices" bamboo layout (long fan links from the three
+    # outermost portals) and avoids picking a tiny corner triangle when the
+    # portal set can host a larger homogeneous field system.
+    for _, tri in sorted(large, reverse=True):
         if tri not in out_set:
             out.append(tri)
             out_set.add(tri)
@@ -293,7 +297,7 @@ def _root_candidates(levels, layer, n, x, y, left, seed,
         if tri not in out_set:
             out.append(tri)
             out_set.add(tri)
-    for _, tri in sorted(large):
+    for _, tri in sorted(small, key=lambda it: -it[0]):
         if tri not in out_set:
             out.append(tri)
             out_set.add(tri)
@@ -576,8 +580,13 @@ class _OrientFailed(Exception):
 
 
 def _find_plan_for_layer(points, x, y, left, levels, dist, layer, outer_limit,
-                         sbul, seed, deadline, state, out_limit):
-    candidates = _root_candidates(levels, layer, len(points), x, y, left, seed)
+                         sbul, seed, deadline, state, out_limit,
+                         forced_tri=None):
+    if forced_tri is not None:
+        candidates = [tuple(forced_tri)]
+    else:
+        candidates = _root_candidates(levels, layer, len(points), x, y, left,
+                                      seed)
     if not candidates:
         return None
     for tri in candidates:
@@ -603,13 +612,19 @@ def _find_plan_for_layer(points, x, y, left, levels, dist, layer, outer_limit,
 
 def plan_bamboo(portals_gno, portals, layers, sbul=None,
                 under_field_limit=2000.0, time_limit=120.0,
-                seed=20261214, dist=None, out_limit=_OUTGOING_LIMIT):
+                seed=20261214, dist=None, out_limit=_OUTGOING_LIMIT,
+                start_vertices=None):
     """
     Build a homogeneous (bamboo) field plan of ``layers`` layers.
 
     ``layers`` may be an integer 3..7 or 'max' (find the largest achievable
     layer count up to 7).  Returns a dict with order/fields/depends/layers/
     counts/score.
+
+    When ``start_vertices`` contains three portal indices, that triangle is
+    used as the outer triangle (the same meaning as the map's dedicated
+    "指定外层顶点" selection).  ``layers='max'`` then finds the largest
+    layer count supported inside that triangle.
     """
     layers = _parse_layers(layers)
     pts = np.asarray(portals_gno, dtype=float)
@@ -634,6 +649,22 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
     y = pts[:, 1].astype(float)
     deadline = time.time() + max(1.0, float(time_limit))
     max_dp = explicit if explicit is not None else _MAX_LAYER
+    forced_tri = None
+    if start_vertices is not None:
+        try:
+            raw_tri = [int(v) for v in start_vertices]
+        except (TypeError, ValueError):
+            raise BambooError('指定外层顶点格式无效。')
+        if len(set(raw_tri)) != 3 or len(raw_tri) != 3:
+            raise BambooError('竹笋的指定外层顶点需要恰好 3 个不同的 portal。')
+        if any(v < 0 or v >= n for v in raw_tri):
+            raise BambooError('指定外层顶点不在当前 portal 列表中。')
+        tri = tuple(sorted(raw_tri))
+        cross = ((x[tri[1]] - x[tri[0]]) * (y[tri[2]] - y[tri[0]]) -
+                 (y[tri[1]] - y[tri[0]]) * (x[tri[2]] - x[tri[0]]))
+        if abs(cross) <= _EPS:
+            raise BambooError('指定的三个外层顶点共线，无法构成三角形。')
+        forced_tri = tri
     try:
         left = _left_bitsets(pts)
         levels, geom_max = _dp_levels(left, x, y, n, max_dp, deadline)
@@ -647,9 +678,19 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
             raise BambooError(
                 '在给定 portal 中找不到能容纳 {0} 层竹笋的外层三角形'
                 '（DP 得到最大 {1} 层）。'.format(explicit, geom_max))
+        if forced_tri is not None:
+            if not (3 <= explicit < len(levels) and
+                    _cand_bits(levels, explicit, *forced_tri)):
+                raise BambooError(
+                    '指定的外层三角形内找不到满足 {0} 层竹笋的几何结构。'
+                    .format(explicit))
         targets = [explicit]
     else:
         targets = list(range(min(_MAX_LAYER, geom_max), _MIN_LAYER - 1, -1))
+        if forced_tri is not None:
+            targets = [t for t in targets
+                       if t < len(levels) and
+                       _cand_bits(levels, t, *forced_tri)]
     if not targets:
         raise BambooError(
             '在给定 portal 中找不到能容纳至少 3 层竹笋的外层三角形。')
@@ -659,7 +700,7 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
             break
         info = _find_plan_for_layer(pts, x, y, left, levels, dist, target,
                                     limit, sbul, seed, deadline, state,
-                                    out_limit)
+                                    out_limit, forced_tri=forced_tri)
         if info is not None:
             return info
     raise BambooError(
@@ -670,14 +711,14 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
 
 
 def build_bamboo_plan(plan, layers=3, under_field_limit=2000.0,
-                      time_limit=120.0, seed=20261214):
+                      time_limit=120.0, seed=20261214, start_vertices=None):
     """Fill ``plan.graph`` with a bamboo (homogeneous field) plan."""
     portals = plan.portals
     sbul = [bool(p.get('sbul')) for p in portals]
     info = plan_bamboo(
         plan.portals_gno, portals, layers, sbul=sbul,
         under_field_limit=under_field_limit, time_limit=time_limit,
-        seed=seed, dist=plan.portals_dists)
+        seed=seed, dist=plan.portals_dists, start_vertices=start_vertices)
     order = info['order']
     graph = plan.graph
     graph.remove_edges_from(list(graph.edges))

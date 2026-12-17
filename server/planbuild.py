@@ -351,7 +351,7 @@ def _parse_start_vertices(raw, portals, mode='maximize'):
     * ``dual``     -> 1-2 vertices (the pair);
     * ``triple``   -> 1-3 vertices;
     * ``maximize`` -> exactly 3 (or empty = auto);
-    * ``bamboo``   -> 不使用指定顶点（填入会报错）。
+    * ``bamboo``   -> 恰好 3 个（作为外层三角形，或留空自动）。
 
     When fewer than 3 names are given, the remaining vertices are
     auto-completed from nearby portals (largest triangle area) so the
@@ -385,7 +385,7 @@ def _parse_start_vertices(raw, portals, mode='maximize'):
         return None
     limits = {
         'single': (1, 1), 'dual': (1, 2), 'triple': (1, 3),
-        'bamboo': (0, 0), 'maximize': (3, 3),
+        'bamboo': (3, 3), 'maximize': (3, 3),
     }.get(mode, (3, 3))
     lo, hi = limits
     if not lo <= len(names) <= hi:
@@ -1691,15 +1691,10 @@ def run(portals_text, params, progress=None, outdir=None,
     #
     # Optional explicit starting triangle ("指定顶点"): single/dual/triple
     # allow 1-3 names and auto-complete the triangle from nearby portals;
-    # maximize requires exactly 3 (or empty = auto); bamboo does not use it.
+    # maximize and bamboo require exactly 3 (or empty = auto).
     #
-    if mode == 'bamboo':
-        start_sel = None
-        if str(params.get('start_vertices', '') or '').strip():
-            warnings.append('竹笋按几何递归自动生成，不使用「指定顶点」；已忽略。')
-    else:
-        start_sel = _parse_start_vertices(
-            params.get('start_vertices', ''), portals, mode)
+    start_sel = _parse_start_vertices(
+        params.get('start_vertices', ''), portals, mode)
     #
     # Plan & optimise
     #
@@ -1762,7 +1757,8 @@ def run(portals_text, params, progress=None, outdir=None,
             info = build_bamboo_plan(
                 plan, layers=layers, under_field_limit=under_limit,
                 time_limit=float(params.get('bamboo_time_limit', 120)),
-                seed=params.get('seed', 20261214))
+                seed=params.get('seed', 20261214),
+                start_vertices=(start_sel['triple'] if start_sel else None))
         except BambooError as exc:
             raise ValueError('无法生成竹笋方案：{0}'.format(exc))
         if layers == 'max':

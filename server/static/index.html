@@ -69,7 +69,7 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
 
       <fieldset class="params">
         <legend>计算参数</legend>
-        <label class="span2">生成模式<span class="tip" tabindex="0" aria-label="模式说明">!<span class="tip-body">当前定位最大化：经典 Maxfield 随机搜索，AP 优先（默认）。<br><br>设计阶段按理论最大值计算：每个 portal 最多 4 个 SBUL（40 条出站 link），结果会输出每个 portal 所需 SBUL 数量。<br><br>多重模式会引导 field 分裂时的“插入 portal”选择：<br>· 单顶点多重：优先在共享顶点附近插入，形成单顶点嵌套；<br>· 双顶点多重：优先在对面边附近插入，形成共享边的嵌套；<br>· 三顶点多重：优先插在面形心附近，三层嵌套更均衡；<br>· 竹笋：选外层三角形后递归取中心点连三顶点，把子三角形继续细分，使外层三角形内均匀覆盖 N 层 field（N 可选 3–7 重或「最大」，见下方「竹笋 几重」）；长边只能由外层顶点出发并遵守 2km under-field 规则，不使用指定顶点与区域约束。</span></span>
+        <label class="span2">生成模式<span class="tip" tabindex="0" aria-label="模式说明">!<span class="tip-body">当前定位最大化：经典 Maxfield 随机搜索，AP 优先（默认）。<br><br>设计阶段按理论最大值计算：每个 portal 最多 4 个 SBUL（40 条出站 link），结果会输出每个 portal 所需 SBUL 数量。<br><br>多重模式会引导 field 分裂时的“插入 portal”选择：<br>· 单顶点多重：优先在共享顶点附近插入，形成单顶点嵌套；<br>· 双顶点多重：优先在对面边附近插入，形成共享边的嵌套；<br>· 三顶点多重：优先插在面形心附近，三层嵌套更均衡；<br>· 竹笋：选外层三角形后递归取中心点连三顶点，把子三角形继续细分，使外层三角形内均匀覆盖 N 层 field（N 可选 3–7 重或「最大」，见下方「竹笋 几重」）；默认优先选用面积最大的外层三角形，也可在「指定顶点」填 3 个外层顶点；每条 link 的起点会自动按每 portal 40 出度上限和 2km under-field 规则选择，施工顺序保证 field 下 link 数为 0；区域约束不参与。</span></span>
           <select id="mode">
             <option value="maximize">当前定位最大化</option>
             <option value="single">单顶点多重</option>
@@ -78,7 +78,7 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
             <option value="bamboo">竹笋（完全多重）</option>
           </select>
         </label>
-        <label id="layers-wrap" class="span2" hidden>竹笋 几重<span class="tip" tabindex="0" aria-label="竹笋 几重说明">!<span class="tip-body">选择竹笋时生效：竹笋层数（3–7，或「最大」自动取几何可容纳的最高层数）。<br><br>竹笋会递归把每个三角形用中心点拆成三个子三角形；层数 N 表示外层三角形内均匀覆盖 N 层 field。所需 portal 数：3 重 7 个、4 重 16 个、5 重 43 个、6 重 124 个、7 重 367 个（几何不满足时会失败并说明原因）。<br><br>每条 link 的起点会自动按每 portal 40 出度上限和 2km under-field 规则选择；长边只能由外层顶点出发。7 重求解较慢（可能需要 1–2 分钟，请把竹笋时间预算调大）。</span></span><span class="hint">竹笋层数 3–7 / 最大</span>
+        <label id="layers-wrap" class="span2" hidden>竹笋 几重<span class="tip" tabindex="0" aria-label="竹笋 几重说明">!<span class="tip-body">选择竹笋时生效：竹笋层数（3–7，或「最大」自动取几何可容纳的最高层数）。<br><br>竹笋会递归把每个三角形用中心点拆成三个子三角形；层数 N 表示外层三角形内均匀覆盖 N 层 field。所需 portal 数：3 重 7 个、4 重 16 个、5 重 43 个、6 重 124 个、7 重 367 个（几何不满足时会失败并说明原因）。<br><br>每条 link 的起点会自动按每 portal 40 出度上限和 2km under-field 规则选择；施工顺序保证 field 下 link 数为 0。7 重求解较慢（可能需要 1–2 分钟，请把竹笋时间预算调大）。</span></span><span class="hint">竹笋层数 3–7 / 最大</span>
           <select id="layers">
             <option value="3" selected>3 重</option>
             <option value="4">4 重</option>
@@ -96,9 +96,9 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
           <textarea id="zones-blocked" rows="2" spellcheck="false" placeholder="区域C: portal5, portal6&#10;区域D: portal7, portal8"></textarea>
           <span class="hint">每行：区域名: portal 名, …（施工顺序尽量不跨区，仅统计提醒）</span>
         </label>
-        <label class="span2">指定顶点<span class="tip" tabindex="0" aria-label="指定顶点说明">!<span class="tip-body">可选：按模式填 1–3 个 portal 名（逗号分隔），作为第一个三角形的顶点。<br><br>单顶点多重填 1 个；双顶点多重填 1–2 个；三顶点多重填 1–3 个；最大化模式填 3 个（或留空自动选）；竹笋不使用指定顶点（留空即可，填了会被忽略）。<br><br>不足 3 个时，用离给定顶点最近的 portal 自动补全三角形（取面积最大的一组）。<br><br>名字要能在左侧列表里找到（可简写）；不存在、重复或共线会报错。<br><br>Alt+点击地图上的 portal 可快速填入（再次点击取消，最多 3 个）。</span></span>
+        <label class="span2">指定顶点<span class="tip" tabindex="0" aria-label="指定顶点说明">!<span class="tip-body">可选：按模式填 1–3 个 portal 名（逗号分隔），作为第一个三角形的顶点。<br><br>单顶点多重填 1 个；双顶点多重填 1–2 个；三顶点多重填 1–3 个；最大化模式填 3 个（或留空自动选）；竹笋可填 3 个外层顶点（或用留空自动选最大外层三角形）。<br><br>不足 3 个时，用离给定顶点最近的 portal 自动补全三角形（取面积最大的一组）。<br><br>名字要能在左侧列表里找到（可简写）；不存在、重复或共线会报错。<br><br>Alt+点击地图上的 portal 可快速填入（再次点击取消，最多 3 个）。</span></span>
           <input id="start-vertices" type="text" spellcheck="false" placeholder="可选：按模式 1–3 个 portal 名，逗号分隔，例如：冬季花架, 五大连池, 山译阅海苑">
-          <span class="hint">单顶点 1 个 / 双顶点 1–2 / 三顶点 1–3 / 最大化 3 个（竹笋不使用）</span>
+          <span class="hint">单顶点 1 个 / 双顶点 1–2 / 三顶点 1–3 / 最大化 3 个 / 竹笋 3 个外层顶点（留空自动）</span>
         </label>
         <label>探员数量
           <input type="number" id="num_agents" value="1" min="1" max="40" step="1">
@@ -362,6 +362,6 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
   </div>
 </div>
 
-<script src="/static/app.js?v=59"></script>
+<script src="/static/app.js?v=61"></script>
 </body>
 </html>

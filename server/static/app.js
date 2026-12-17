@@ -184,6 +184,34 @@
     return { portals, warnings };
   }
 
+  // Same longest-prefix scanner as the backend: portal names may contain
+  // commas, so a naive split would miscount "指定顶点".  Returns the number
+  // of names; when something can't be matched, fall back to plain splitting
+  // (the backend will catch the typo and report it).
+  function countStartVertexNames(text, portals) {
+    const raw = String(text || '').trim();
+    if (!raw) return 0;
+    const norm = (s) => String(s || '').replace(/[\s\u3000,，、;；]/g, '').toLowerCase();
+    const joined = norm(raw);
+    const ordered = (portals || [])
+      .map(p => [norm(p.name), p.i])
+      .filter(x => x[0])
+      .sort((a, b) => b[0].length - a[0].length);
+    let cursor = 0, count = 0, skipped = 0;
+    while (cursor < joined.length) {
+      let hit = null;
+      for (const [key] of ordered) {
+        if (joined.startsWith(key, cursor)) { hit = key; break; }
+      }
+      if (hit) { count += 1; cursor += hit.length; }
+      else { skipped += 1; cursor += 1; }
+    }
+    if (skipped) {
+      return raw.split(/[,，、;；\n]+/).map(s => s.trim()).filter(Boolean).length;
+    }
+    return count;
+  }
+
   // ================================================================== MAP
   // 底图来源。OSM 官方瓦片没有「开发者权限」可申请：403 通常来自使用政策
   // （频率 / 缺少 referer / 地区网络限制）。这里给出多个免费、免 key 的来源，
@@ -3035,16 +3063,15 @@
       showError('步行配速需在 5–60 分钟/公里之间');
       return;
     }
-    // 指定顶点的数量按模式校验（单顶点 1、双顶点 1–2、三顶点 1–3、最大化 3；竹笋不使用）。
-    const sv = (params.start_vertices || '').split(/[,，、;；\n]+/).map(s => s.trim()).filter(Boolean);
-    const svLimits = { single: [1, 1], dual: [1, 2], triple: [1, 3], bamboo: [0, 3], maximize: [3, 3] };
+    // 指定顶点的数量按模式校验（单顶点 1、双顶点 1–2、三顶点 1–3、最大化/竹笋 3）。
+    const svCount = countStartVertexNames(params.start_vertices, parsed.portals);
+    const svLimits = { single: [1, 1], dual: [1, 2], triple: [1, 3], bamboo: [3, 3], maximize: [3, 3] };
     const svLabel = { single: '单顶点多重', dual: '双顶点多重', triple: '三顶点多重', bamboo: '竹笋', maximize: '最大化模式' };
-    if (params.mode === 'bamboo') sv.length = 0; // 竹笋模式不使用指定顶点
-    if (sv.length) {
+    if (svCount) {
       const lim = svLimits[params.mode] || [3, 3];
-      if (sv.length < lim[0] || sv.length > lim[1]) {
+      if (svCount < lim[0] || svCount > lim[1]) {
         const need = lim[0] === lim[1] ? `恰好 ${lim[0]} 个` : `${lim[0]}–${lim[1]} 个`;
-        showError(`${svLabel[params.mode] || '该模式'}下「指定顶点」需要 ${need} portal 名（当前 ${sv.length} 个）`);
+        showError(`${svLabel[params.mode] || '该模式'}下「指定顶点」需要 ${need} portal 名（当前 ${svCount} 个）`);
         return;
       }
     }

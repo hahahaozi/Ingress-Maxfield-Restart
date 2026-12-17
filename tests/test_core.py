@@ -276,6 +276,25 @@ class PlanBuildTest(unittest.TestCase):
         self.assertEqual(stats['under_field_links'], 0)
         self.assertEqual(stats['under_field_violations'], 0)
 
+    def test_bamboo_explicit_outer_triangle_runs(self):
+        params = {
+            'mode': 'bamboo',
+            'layers': 3,
+            'num_agents': 1,
+            'num_cpus': 1,
+            'output_csv': False,
+            'images': False,
+            'step_plots': False,
+            'bamboo_time_limit': 30,
+            'start_vertices': 'P0, P1, P2',
+        }
+        result = run(self._bamboo_text(3), params)
+        stats = result['stats']
+        self.assertEqual(stats['layers'], 3)
+        self.assertEqual(stats['num_links'], 15)
+        self.assertEqual(stats['under_field_links'], 0)
+        self.assertEqual(stats['under_field_violations'], 0)
+
     def test_validation_boundary_is_not_inside_field(self):
         import numpy as np
         from server.maxfield.validate import _point_in_triangle
@@ -805,8 +824,16 @@ class StartVerticesParseTest(unittest.TestCase):
         got = _parse_start_vertices('冬季花架, 五大连池', self.PORTALS, 'triple')
         self.assertEqual(len(got['triple']), 3)
         self.assertEqual(got['specified'], [0, 1])
+        one = _parse_start_vertices('冬季花架', self.PORTALS, 'triple')
+        self.assertEqual(len(one['triple']), 3)
+        # Bamboo now accepts exactly 3 outer vertices (or blank = auto).
+        got = _parse_start_vertices(
+            '冬季花架, 五大连池, 山译阅海苑', self.PORTALS, 'bamboo')
+        self.assertEqual(got['triple'], (0, 1, 2))
         with self.assertRaises(ValueError):
             _parse_start_vertices('冬季花架', self.PORTALS, 'bamboo')
+        with self.assertRaises(ValueError):
+            _parse_start_vertices('冬季花架, 五大连池', self.PORTALS, 'bamboo')
 
     def test_unknown_name_raises(self):
         with self.assertRaises(ValueError) as ctx:
