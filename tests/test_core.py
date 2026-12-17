@@ -307,6 +307,30 @@ class PlanBuildTest(unittest.TestCase):
         fractions = [frac for frac, _ in events]
         self.assertEqual(fractions, sorted(fractions))
 
+    def test_bamboo_coarse_helpers_cover_all_candidates(self):
+        from server.maxfield import bamboo
+        grid_x, grid_y = [], []
+        for i in range(10):
+            for j in range(10):
+                grid_x.append(float(i))
+                grid_y.append(float(j))
+        reps = bamboo._coarse_portal_reps(grid_x, grid_y, max_reps=16)
+        self.assertTrue(set(reps) <= set(range(len(grid_x))))
+        self.assertEqual(len(reps), len(set(reps)))
+        self.assertLess(len(reps), len(grid_x))
+        x = [0.0, 10.0, 0.0]
+        y = [0.0, 0.0, 10.0]
+        for i in range(1, 7):
+            for j in range(1, 7 - i):
+                x.append(float(i))
+                y.append(float(j))
+        cands = list(range(3, len(x)))
+        items = sorted((bamboo._balance_score(x, y, 0, 1, 2, x[p], y[p]) + (p,), p)
+                       for p in cands)
+        order = bamboo._coarse_candidate_order(x, y, 0, 1, 2, items)
+        self.assertEqual(sorted(order), sorted(cands))
+        self.assertEqual(len(order), len(cands))
+
     def test_bamboo_explicit_outer_triangle_runs(self):
         params = {
             'mode': 'bamboo',

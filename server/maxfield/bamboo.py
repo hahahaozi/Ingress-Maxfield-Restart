@@ -56,6 +56,9 @@ _EPS = 1e-12
 # 超过该阈值改用快速几何回溯搜索（不枚举所有三元组），仍按「先用小面积
 # 外层三角形」的顺序找可行方案。
 _DP_PORTAL_LIMIT = 200
+# 大点群递归搜索时，候选中心先按重心坐标粗分格（虚拟粗点），每格只先试
+# 最靠近格均值的那一个真实 portal；格子代表都失败后再回退到格内其余 portal。
+_COARSE_MIN_CANDIDATES = 24
 
 
 def _emit_progress(progress, frac, message):
@@ -396,6 +399,89 @@ def _heuristic_inside(left, x, y, inside_cache, a, b, c):
     return bits
 
 
+def _balance_score(x, y, a, b, c, px, py):
+    """Sort key for a candidate center: prefer balanced sub-triangles."""
+    ax, ay = x[a], y[a]
+    bx, by = x[b], y[b]
+    cx, cy = x[c], y[c]
+    s1 = abs((bx - ax) * (py - ay) - (by - ay) * (px - ax))
+    s2 = abs((cx - bx) * (py - by) - (cy - by) * (px - bx))
+    s3 = abs((ax - cx) * (py - cy) - (ay - cy) * (px - cx))
+    return (-min(s1, s2, s3), max(s1, s2, s3))
+
+
+def _coarse_candidate_order(x, y, a, b, c, items):
+    """Coarse-to-fine candidate order for the recursive center search.
+
+    ``items`` is the already balance-sorted ``[(score, portal), ...]`` list.
+    Large candidate sets are first grouped by their barycentric coordinates
+    in triangle ``abc``: each non-empty cell gets a virtual centre (mean of
+    its real portals) used only to rank cells, and the real portal closest to
+    that coarse centre is tried first.  If no cell representative leads to a
+    plan, the remaining real portals are still tried in the original
+    balance-sorted order (so the search stays complete).
+    """
+    if len(items) <= _COARSE_MIN_CANDIDATES:
+        return [p for _, p in items]
+    ax, ay = float(x[a]), float(y[a])
+    bx, by = float(x[b]), float(y[b])
+    cx, cy = float(x[c]), float(y[c])
+    denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+    if abs(denom) <= _EPS:
+        return [p for _, p in items]
+    m = len(items)
+    side = int(round(math.sqrt(max(4, m) / 2.0)))
+    side = max(4, min(12, side))
+    cells = {}
+    for _, p in items:
+        px, py = float(x[p]), float(y[p])
+        u = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denom
+        v = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denom
+        cu = min(side - 1, max(0, int(u * side)))
+        cv = min(side - 1, max(0, int(v * side)))
+        cells.setdefault((cu, cv), []).append((px, py, p))
+    reps = []
+    for key, members in cells.items():
+        mx = sum(it[0] for it in members) / len(members)
+        my = sum(it[1] for it in members) / len(members)
+        best = min(members,
+                   key=lambda it: ((it[0] - mx) ** 2 + (it[1] - my) ** 2,
+                                   it[2]))
+        score = _balance_score(x, y, a, b, c, mx, my)
+        reps.append((score, key, best[2]))
+    reps.sort(key=lambda it: (it[0], it[1]))
+    order = [p for _, _, p in reps]
+    used = set(order)
+    order.extend(p for _, p in items if p not in used)
+    return order
+
+
+def _coarse_portal_reps(x, y, max_reps=160):
+    """Spatial coarse cells over the whole point set, one real rep each."""
+    n = len(x)
+    if n <= 60:
+        return list(range(n))
+    x0, x1 = min(x), max(x)
+    y0, y1 = min(y), max(y)
+    span = max(x1 - x0, y1 - y0)
+    if span <= _EPS:
+        return list(range(n))
+    side = max(4, int(round(math.sqrt(float(max_reps)))))
+    cell = span / float(side)
+    cells = {}
+    for i in range(n):
+        key = (int((x[i] - x0) / cell), int((y[i] - y0) / cell))
+        cells.setdefault(key, []).append(i)
+    reps = []
+    for members in cells.values():
+        mx = sum(x[i] for i in members) / len(members)
+        my = sum(y[i] for i in members) / len(members)
+        best = min(members,
+                   key=lambda i: ((x[i] - mx) ** 2 + (y[i] - my) ** 2, i))
+        reps.append(best)
+    return reps
+
+
 def _build_tree_heuristic(points, x, y, left, verts, depth, failures,
                           deadline, state, inside_cache):
     """Fast recursive bamboo search without the O(n^3) layer DP.
@@ -432,16 +518,13 @@ def _build_tree_heuristic(points, x, y, left, verts, depth, failures,
         p = low.bit_length() - 1
         bits ^= low
         px, py = x[p], y[p]
-        s1 = abs((bx - ax) * (py - ay) - (by - ay) * (px - ax))
-        s2 = abs((cx - bx) * (py - by) - (cy - by) * (px - bx))
-        s3 = abs((ax - cx) * (py - cy) - (ay - cy) * (px - cx))
-        score = (-min(s1, s2, s3), max(s1, s2, s3), p)
+        score = _balance_score(x, y, a, b, c, px, py) + (p,)
         items.append((score, p))
     if not items:
         failures.add(key)
         return None
     items.sort(key=lambda it: it[0])
-    for _, p in items:
+    for p in _coarse_candidate_order(x, y, a, b, c, items):
         child_nodes = []
         ok = True
         for child in ((a, b, p), (b, c, p), (c, a, p)):
@@ -478,31 +561,48 @@ def _largest_triangle_candidate(x, y):
 def _heuristic_root_candidates(left, x, y, n, layer, seed,
                                forced_tri=None, fallback_tri=None,
                                max_candidates=160):
-    """Sample valid-area outer triangles, smallest-area first."""
+    """Sample valid-area outer triangles, smallest-area first.
+
+    Besides random triples of all portals, a coarse pass samples triples of
+    spatial cell representatives (each cell stands for a small group of
+    nearby portals) so large point sets get well-spread outer triangles
+    quickly before the fine search runs.
+    """
     if forced_tri is not None:
         return [tuple(forced_tri)]
     need = _need_inner(layer)
     rng = random.Random(seed + 7919 * layer)
-    valid = []
+    valid = {}
     seen = set()
-    tries = 0
-    max_tries = min(9000, max(900, n * 12))
-    while tries < max_tries and len(valid) < max_candidates:
-        tries += 1
-        a, b, c = sorted(rng.sample(range(n), 3))
-        tri = (a, b, c)
+    coarse_reps = _coarse_portal_reps(x, y, max_reps=160)
+
+    def add_valid(tri):
         if tri in seen:
-            continue
+            return
         seen.add(tri)
+        a, b, c = tri
         cross = ((x[b] - x[a]) * (y[c] - y[a]) -
                  (y[b] - y[a]) * (x[c] - x[a]))
         if abs(cross) <= _EPS:
-            continue
+            return
         bits = _inside_bits(left, x, y, a, b, c)
         if bits.bit_count() >= need:
-            valid.append((abs(cross) * 0.5, tri))
-    valid.sort(key=lambda it: it[0])
-    out = [tri for _, tri in valid]
+            valid[tri] = abs(cross) * 0.5
+
+    # Coarse stage: triangles among cell representatives.
+    for _ in range(min(3000, max(600, len(coarse_reps) * 20))):
+        if len(valid) >= max_candidates * 3:
+            break
+        a, b, c = sorted(rng.sample(coarse_reps, 3))
+        add_valid((a, b, c))
+    # Fine stage: random triples of all real portals.
+    tries = 0
+    max_tries = min(9000, max(900, n * 12))
+    while tries < max_tries and len(valid) < max_candidates * 4:
+        tries += 1
+        add_valid(tuple(sorted(rng.sample(range(n), 3))))
+    out = [tri for tri, _ in sorted(valid.items(), key=lambda it: it[1])]
+    out = out[:max_candidates]
     if fallback_tri is not None and tuple(fallback_tri) not in out:
         out.append(tuple(fallback_tri))
     return out
