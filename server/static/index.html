@@ -69,7 +69,7 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
 
       <fieldset class="params">
         <legend>计算参数</legend>
-        <label class="span2">生成模式<span class="tip" tabindex="0" aria-label="模式说明">!<span class="tip-body">当前定位最大化：经典 Maxfield 随机搜索，AP 优先（默认）。<br><br>设计阶段按理论最大值计算：每个 portal 最多 4 个 SBUL（40 条出站 link），结果会输出每个 portal 所需 SBUL 数量。<br><br>多重模式会引导 field 分裂时的“插入 portal”选择：<br>· 单顶点多重：优先在共享顶点附近插入，形成单顶点嵌套；<br>· 双顶点多重：优先在对面边附近插入，形成共享边的嵌套；<br>· 三顶点多重：优先插在面形心附近，三层嵌套更均衡；<br>· 竹笋：选外层三角形后递归取中心点连三顶点，把子三角形继续细分，使外层三角形内均匀覆盖 N 层 field（N 可选 3–7 重或「最大」，见下方「竹笋 几重」）；默认优先选用面积最大的外层三角形，也可在「指定顶点」填 3 个外层顶点；每条 link 的起点会自动按每 portal 40 出度上限和 2km under-field 规则选择，施工顺序保证 field 下 link 数为 0；区域约束不参与。</span></span>
+        <label class="span2">生成模式<span class="tip" tabindex="0" aria-label="模式说明">!<span class="tip-body">当前定位最大化：经典 Maxfield 随机搜索，AP 优先（默认）。<br><br>设计阶段按理论最大值计算：每个 portal 最多 4 个 SBUL（40 条出站 link），结果会输出每个 portal 所需 SBUL 数量。<br><br>多重模式会引导 field 分裂时的“插入 portal”选择：<br>· 单顶点多重：优先在共享顶点附近插入，形成单顶点嵌套；<br>· 双顶点多重：优先在对面边附近插入，形成共享边的嵌套；<br>· 三顶点多重：优先插在面形心附近，三层嵌套更均衡；<br>· 竹笋：选外层三角形后递归取中心点连三顶点，把子三角形继续细分，使外层三角形内均匀覆盖 N 层 field（N 可选 3–7 重或「最大」，见下方「竹笋 几重」）；默认优先选用面积较小的可行外层三角形，也可在「指定顶点」填 3 个外层顶点锁定外层三角形；每条 link 的起点会自动按每 portal 40 出度上限和 2km under-field 规则选择，施工顺序保证 field 下 link 数为 0；区域约束不参与。</span></span>
           <select id="mode">
             <option value="maximize">当前定位最大化</option>
             <option value="single">单顶点多重</option>
@@ -362,6 +362,6 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
   </div>
 </div>
 
-<script src="/static/app.js?v=61"></script>
+<script src="/static/app.js?v=62"></script>
 </body>
 </html>

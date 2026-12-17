@@ -84,7 +84,7 @@ Rules:
     triple-vertex mode 1-3; maximize takes exactly 3 (fewer names than 3
     are auto-completed from nearby portals). Bamboo mode optionally takes
     exactly 3 names as the outer triangle (leave empty to auto-select the
-    largest feasible outer triangle).
+    smallest feasible outer triangle first).
     Fill it ONLY when the user explicitly names portals; keep
     names exactly as written. Never guess names.
   agent_strategy: "simultaneous" (default; keep the selected mode's best

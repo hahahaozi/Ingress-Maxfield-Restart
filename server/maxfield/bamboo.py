@@ -285,11 +285,9 @@ def _root_candidates(levels, layer, n, x, y, left, seed,
                         reservoir[k] = tri
     out = []
     out_set = set()
-    # Prefer the largest outer triangles first: this matches the mature
-    # "outer-most vertices" bamboo layout (long fan links from the three
-    # outermost portals) and avoids picking a tiny corner triangle when the
-    # portal set can host a larger homogeneous field system.
-    for _, tri in sorted(large, reverse=True):
+    # Prefer the smallest-area roots first (compact bamboo plans); users can
+    # still force a specific outer triangle through start_vertices.
+    for _, tri in sorted(small, key=lambda it: -it[0]):
         if tri not in out_set:
             out.append(tri)
             out_set.add(tri)
@@ -297,7 +295,7 @@ def _root_candidates(levels, layer, n, x, y, left, seed,
         if tri not in out_set:
             out.append(tri)
             out_set.add(tri)
-    for _, tri in sorted(small, key=lambda it: -it[0]):
+    for _, tri in sorted(large):
         if tri not in out_set:
             out.append(tri)
             out_set.add(tri)
