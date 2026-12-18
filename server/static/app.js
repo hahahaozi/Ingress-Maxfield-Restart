@@ -3505,7 +3505,18 @@
     const frac = Math.min(1, Math.max(0, Number(job.progress) || 0));
     const eta = { text: '—', sub: '按已用时间与当前进度推算（仅供参考）' };
     const now = Date.now();
-    const hbAt = job.heartbeat_at ? new Date(job.heartbeat_at).getTime() : 0;
+    // 后端 worker 上报的 heartbeat_at 是 Unix 秒（浮点），旧版本界面按毫秒
+    // 交给 Date 解析会得到 1970 年的时间，从而显示成十几亿秒无心跳。
+    let hbAt = 0;
+    if (job.heartbeat_at) {
+      const n = Number(job.heartbeat_at);
+      if (Number.isFinite(n)) {
+        hbAt = n < 1e12 ? n * 1000 : n;
+      } else {
+        const parsed = new Date(job.heartbeat_at).getTime();
+        if (Number.isFinite(parsed)) hbAt = parsed;
+      }
+    }
     const hbAge = hbAt ? Math.max(0, Math.round((now - hbAt) / 1000)) : null;
     const noLimit = job.timeout === 0 || !!(job.params && job.params.no_time_limit);
     if (state.eta.jobId !== job.id) {
