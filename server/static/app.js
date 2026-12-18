@@ -3593,19 +3593,52 @@
       refreshHistory();
     } catch (err) {
       showError('获取结果失败：' + err.message);
+      resetTaskView(state.portals);
+      renderFailureStats(job, '计算失败');
+      $('#progress-msg').textContent = '计算失败';
     }
   }
 
   function finishFailed(job) {
     setRunning(false);
-    $('#progress-msg').textContent = job.state === 'canceled' ? '已取消' : '失败';
+    const canceled = job.state === 'canceled';
+    $('#progress-msg').textContent = canceled ? '已取消' : '计算失败';
     showError((job.state === 'canceled' ? '任务已取消' : '计算失败') + (job.error ? '：' + job.error : ''));
+    renderFailureStats(job, canceled ? '已取消' : '计算失败');
     if (job.log && job.log.length) {
       $('#log-wrap').hidden = false;
       $('#job-log').textContent = job.log.join('\n');
     }
     renderDebug(job);
     refreshHistory();
+  }
+
+  // 任务失败、结果获取失败或没有结果时，在右侧概况区明确显示红色「计算失败」。
+  function renderFailureStats(job, label) {
+    const pane = $('#tab-stats');
+    if (!pane) return;
+    const title = label || '计算失败';
+    const cls = title === '已取消' ? 'warn' : 'bad';
+    const jobId = (job && job.id) || state.jobId || '';
+    const reason = (job && job.error) ? String(job.error) : '';
+    const cards = [
+      { k: '状态', v: title, cls, d: '未生成可用的计算结果' },
+      { k: '任务', v: jobId || '—', d: '失败日志可在「调试」页查看' },
+    ];
+    const reasonHtml = reason
+      ? `<div class="stat ${cls === 'bad' ? 'bad' : 'warn'}" style="grid-column:1/-1">
+           <div class="k">失败原因</div>
+           <div class="stat-reason">${esc(reason)}</div>
+         </div>`
+      : '';
+    pane.innerHTML = `<div class="stat-grid failed">`
+      + cards.map((c) => `
+        <div class="stat ${c.cls}">
+          <div class="k">${esc(c.k)}</div>
+          <div class="v">${esc(c.v)}</div>
+          ${c.d ? `<div class="k" style="margin-top:4px">${esc(c.d)}</div>` : ''}
+        </div>`).join('')
+      + reasonHtml + `</div>`;
   }
 
   async function cancelJob() {
@@ -4180,6 +4213,15 @@
       } else if (job.state === 'running' || job.state === 'queued') {
         attachJob(job);
       } else {
+        stopPolling();
+        setRunning(false);
+        resetTaskView(state.portals);
+        renderFailureStats(job, job.state === 'canceled' ? '已取消' : '计算失败');
+        const pct = Math.round((job.progress || 0) * 100);
+        $('#progress-wrap').hidden = false;
+        $('#progress-fill').style.width = pct + '%';
+        $('#progress-pct').textContent = pct + '%';
+        $('#progress-msg').textContent = job.state === 'canceled' ? '已取消' : '计算失败';
         showError('任务 ' + jobId + ' ' + (job.state === 'canceled' ? '已取消' : '失败') +
           (job.error ? '：' + job.error : ''));
         if (job.log && job.log.length) {

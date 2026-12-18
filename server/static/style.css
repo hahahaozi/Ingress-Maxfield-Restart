@@ -694,7 +694,16 @@ button.ghost:hover { border-color: var(--err); color: var(--err); }
 .stat.hot .v { color: #ffe08a; }
 .stat.ok .v { color: var(--ok); }
 .stat.bad .v { color: var(--err); }
+.stat.bad { border-color: rgba(248, 113, 113, .5); }
 .stat.warn .v { color: var(--warn); }
+.stat-reason {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  word-break: break-word;
+  color: var(--err);
+}
+.stat.warn .stat-reason { color: var(--warn); }
 
 h3.block {
   font-size: 12px;
