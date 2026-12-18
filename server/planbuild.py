@@ -9,6 +9,7 @@ plan and serialise everything the frontend needs into plain JSON.
 
 import datetime
 import itertools
+import json
 import math
 import os
 import random
@@ -463,6 +464,55 @@ def _parse_gates(raw, portals):
     return gnos
 
 
+def _parse_existing_links(raw, portals):
+    """Normalise user-supplied existing links ``[[o, d], ...]``.
+
+    Accepts pairs or ``{"o": o, "d": d}`` dicts, validates indices against
+    ``portals`` and removes duplicate/opposite pairs (first direction wins).
+    Returns a list of ``(origin, destination)`` index tuples.
+    """
+    if raw in (None, '', '[]'):
+        return []
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            raise ValueError('existing_links 必须是 [[起点, 终点], ...] 数组')
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError('existing_links 必须是 [[起点, 终点], ...] 数组')
+    if len(raw) > 1000:
+        raise ValueError('existing_links 过多（最多 1000 条）')
+    out = []
+    seen = set()
+    for item in raw:
+        if isinstance(item, dict):
+            a = item.get('o', item.get('origin'))
+            b = item.get('d', item.get('dest', item.get('destination')))
+        elif isinstance(item, (list, tuple)) and len(item) == 2:
+            a, b = item
+        else:
+            raise ValueError('existing_links 每一项必须是 [起点, 终点]')
+        if isinstance(a, bool) or isinstance(b, bool):
+            raise ValueError('existing_links 的 portal 索引必须是整数')
+        try:
+            fa, fb = float(a), float(b)
+            if fa != int(fa) or fb != int(fb):
+                raise ValueError
+            a, b = int(fa), int(fb)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError('existing_links 的 portal 索引必须是整数')
+        if a == b:
+            raise ValueError('existing_links 不能连接同一个 portal')
+        if not (0 <= a < len(portals) and 0 <= b < len(portals)):
+            raise ValueError('existing_links 中包含超出范围的 portal 索引')
+        key = (min(a, b), max(a, b))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((a, b))
+    return out
+
+
 def _haversine_m(lon1, lat1, lon2, lat2):
     """Great-circle distance between two lon/lat points, in metres."""
     radius = 6371000.0
@@ -606,7 +656,9 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
     gates = list(gates or [])
     graph = plan.graph
     links_ordered = sorted(
-        graph.edges, key=lambda edge: graph.edges[edge]['order'])
+        (edge for edge in graph.edges
+         if not graph.edges[edge].get('existing')),
+        key=lambda edge: graph.edges[edge]['order'])
     fields_report = collect_fields(graph)
     field_by_vertices = {
         tuple(sorted(int(i) for i in fld['vertices'])): i
@@ -623,8 +675,11 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
         depends_portals = []
         for dep in edge['depends']:
             if isinstance(dep, (tuple, list)):
-                depends_links.append(
-                    _as_int(graph.edges[tuple(dep)]['order']))
+                dep_order = _as_int(graph.edges[tuple(dep)]['order'])
+                if dep_order < 0:
+                    # existing link: already present before the plan starts
+                    continue
+                depends_links.append(dep_order)
             else:
                 depends_portals.append(_as_int(dep))
         links.append({
@@ -728,7 +783,9 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
     #
     key_prep = []
     for i, portal in enumerate(plan.portals):
-        needed = _as_int(graph.in_degree(i))
+        needed = _as_int(sum(
+            1 for u, v, data in graph.edges(data=True)
+            if int(v) == i and not data.get('existing')))
         out_degree = _as_int(graph.out_degree(i))
         have = _as_int(portal['keys'])
         more_keys = bool(portal.get('more_keys'))
@@ -910,6 +967,17 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
         'layers': _field_nesting_depth(
             getattr(graph, 'firstgen_fields', None)),
     }
+    existing_edges = [
+        (int(u), int(v)) for u, v, data in graph.edges(data=True)
+        if data.get('existing')]
+    existing_keys = {(min(u, v), max(u, v)) for u, v in existing_edges}
+    field_sides = set()
+    for fld in fields:
+        vs = fld['vertices']
+        for a, b in ((vs[0], vs[1]), (vs[1], vs[2]), (vs[2], vs[0])):
+            field_sides.add((min(a, b), max(a, b)))
+    stats['existing_links'] = len(existing_edges)
+    stats['existing_links_reused'] = len(existing_keys & field_sides)
     segments = _build_segments(plan, fields, links_ordered,
                                int(params.get('build_segments', 10)))
     stats['build_segments'] = len(segments)
@@ -941,6 +1009,10 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
         },
         'stats': stats,
         'portals': portals,
+        'existing_links': [
+            {'o': int(u), 'd': int(v)}
+            for u, v, data in graph.edges(data=True)
+            if data.get('existing')],
         'links': links,
         'fields': fields,
         'assignments': assignments,
@@ -1042,8 +1114,10 @@ def _linearize_build_order(plan, max_segments=10):
     graph = getattr(plan, 'graph', None)
     if graph is None or not graph.edges:
         return False
-    ordered = sorted(graph.edges,
-                     key=lambda edge: graph.edges[edge]['order'])
+    ordered = sorted(
+        (edge for edge in graph.edges
+         if not graph.edges[edge].get('existing')),
+        key=lambda edge: graph.edges[edge]['order'])
     raw_fields = collect_fields(graph)
     fields = []
     for fid, fld in enumerate(raw_fields):
@@ -1304,8 +1378,10 @@ def _linear_assignments(plan, num_agents, strategy='route'):
     reorder.get_path_length 一致）。
     """
     graph = plan.graph
-    ordered = sorted(graph.edges,
-                     key=lambda edge: graph.edges[edge]['order'])
+    ordered = sorted(
+        (edge for edge in graph.edges
+         if not graph.edges[edge].get('existing')),
+        key=lambda edge: graph.edges[edge]['order'])
     count = max(1, int(num_agents))
     strategy = str(strategy or 'route')
     if strategy not in ('route', 'round_robin'):
@@ -1380,7 +1456,9 @@ def _simultaneous_precedences(plan):
     the resulting graph is always acyclic.
     """
     graph = plan.graph
-    edges = sorted(graph.edges, key=lambda e: graph.edges[e]['order'])
+    edges = sorted(
+        (e for e in graph.edges if not graph.edges[e].get('existing')),
+        key=lambda e: graph.edges[e]['order'])
     index = {edge: i for i, edge in enumerate(edges)}
     origins = [int(edge[0]) for edge in edges]
     origin_indices = {}
@@ -1649,6 +1727,12 @@ def run(portals_text, params, progress=None, outdir=None,
         raise ValueError(
             'At least three portals are required to build fields; '
             'the portal list contains {0}.'.format(len(portals)))
+    existing_links = _parse_existing_links(
+        params.get('existing_links'), portals)
+    if existing_links:
+        warnings.append(
+            '已有 link：{0} 条参与规划（优先复用，不重复计入新建 link/AP/钥匙）。'
+            .format(len(existing_links)))
     #
     # Merge duplicate names (the plan is keyed by index, names are
     # only labels, so this is a warning only).
@@ -1705,7 +1789,8 @@ def run(portals_text, params, progress=None, outdir=None,
                 verbose=False,
                 field_strategy=strategy,
                 zone_of=zone_of,
-                zone_strict=zone_strict)
+                zone_strict=zone_strict,
+                existing_links=existing_links)
 
     def _trial_plan(triple, depth):
         """Build one plan pinned to ``triple``; return it only if valid."""
@@ -1715,7 +1800,8 @@ def run(portals_text, params, progress=None, outdir=None,
                      field_strategy=strategy,
                      field_start=[int(g) for g in triple],
                      zone_of=zone_of,
-                     zone_strict=zone_strict)
+                     zone_strict=zone_strict,
+                     existing_links=existing_links)
         trial.pinned_start = True
         trial.field_max_depth = depth
         try:
@@ -1787,7 +1873,8 @@ def run(portals_text, params, progress=None, outdir=None,
                          field_strategy=strategy,
                          field_start=[int(g) for g in triple],
                          zone_of=zone_of,
-                         zone_strict=zone_strict)
+                         zone_strict=zone_strict,
+                         existing_links=existing_links)
             trial.pinned_start = True
             try:
                 graph = Generator(trial).generate(0)
@@ -1894,6 +1981,13 @@ def run(portals_text, params, progress=None, outdir=None,
                      time.time() - start,
                      under_field_limit=under_field_limit,
                      zones=zones)
+    if existing_links:
+        reused = int(result['stats'].get('existing_links_reused', 0))
+        if reused < len(existing_links):
+            result['warnings'].append(
+                '已有 link 实际复用 {0}/{1} 条进入新 field；其余 link 未进入本次方案'
+                '（受模式与几何约束），可调整绘制或顶点以提高复用。'
+                .format(reused, len(existing_links)))
     if result['stats']['cross_zone_links']:
         result['warnings'].append(
             '跨区 link {0} 条（软约束：已优先同区域，允许跨区，仅提示）。'

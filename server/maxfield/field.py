@@ -227,7 +227,8 @@ class Field:
     A container for fields.
     """
 
-    def __init__(self, vertices, exterior=False, depth=0, zone_of=None):
+    def __init__(self, vertices, exterior=False, depth=0, zone_of=None,
+                 existing_edges=None):
         """
         Initialize a new Field object.
 
@@ -255,6 +256,7 @@ class Field:
         self.depth = depth
         # optional soft zone constraint
         self.zone_of = zone_of or {}
+        self.existing_edges = existing_edges if existing_edges is not None else set()
         # storage for the fields contained within this one
         self.children = []
         # storage for the portals contained within this one
@@ -330,6 +332,16 @@ class Field:
                 return same
         return self.contents
 
+    def _existing_score(self, portal):
+        """How many of the three sides would already exist if ``portal``
+        is used as splitter (0-3)."""
+        score = 0
+        for v in self.vertices:
+            key = (min(int(portal), int(v)), max(int(portal), int(v)))
+            if key in self.existing_edges:
+                score += 1
+        return score
+
     def split(self, portals_gno=None, strategy='maximize', max_depth=None):
         """
         Split this field on an interior portal, and update
@@ -374,6 +386,12 @@ class Field:
         # interior portals that share the zone of this triangle.
         #
         candidates = self._zone_candidates()
+        if self.existing_edges and candidates:
+            scores = [self._existing_score(c) for c in candidates]
+            best = max(scores)
+            if best > 0:
+                candidates = [c for c, s in zip(candidates, scores)
+                              if s == best]
         if strategy != 'maximize' and portals_gno is not None:
             v = portals_gno[self.vertices]
             if strategy == 'single':
@@ -408,13 +426,16 @@ class Field:
         child_depth = self.depth + 1
         fld0 = Field([self.splitter, self.vertices[1], self.vertices[2]],
                      exterior=True, depth=child_depth,
-                     zone_of=self.zone_of)
+                     zone_of=self.zone_of,
+                     existing_edges=self.existing_edges)
         fld1 = Field([self.vertices[0], self.vertices[1], self.splitter],
                      exterior=False, depth=child_depth,
-                     zone_of=self.zone_of)
+                     zone_of=self.zone_of,
+                     existing_edges=self.existing_edges)
         fld2 = Field([self.vertices[0], self.vertices[2], self.splitter],
                      exterior=False, depth=child_depth,
-                     zone_of=self.zone_of)
+                     zone_of=self.zone_of,
+                     existing_edges=self.existing_edges)
         self.children = [fld0, fld1, fld2]
     def build_links(self, graph, portals_gno, strategy='maximize',
                     max_depth=None):
@@ -441,10 +462,18 @@ class Field:
         # Check that this field hasn't already been completed by
         # neighbors
         #
-        if ((graph.has_edge(self.vertices[0], self.vertices[1]) or
-             graph.has_edge(self.vertices[1], self.vertices[0])) and
-                (graph.has_edge(self.vertices[0], self.vertices[2]) or
-                 graph.has_edge(self.vertices[2], self.vertices[0]))):
+        e01 = None
+        e02 = None
+        if graph.has_edge(self.vertices[0], self.vertices[1]):
+            e01 = graph.edges[self.vertices[0], self.vertices[1]]
+        elif graph.has_edge(self.vertices[1], self.vertices[0]):
+            e01 = graph.edges[self.vertices[1], self.vertices[0]]
+        if graph.has_edge(self.vertices[0], self.vertices[2]):
+            e02 = graph.edges[self.vertices[0], self.vertices[2]]
+        elif graph.has_edge(self.vertices[2], self.vertices[0]):
+            e02 = graph.edges[self.vertices[2], self.vertices[0]]
+        if (e01 is not None and e02 is not None and
+                not (e01.get('existing') or e02.get('existing'))):
             raise DeadendError("Final vertex completed by neighbor(s)")
         #
         # Find portals within this field, and split into children

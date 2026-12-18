@@ -508,3 +508,16 @@ B. **纯规则解析（兜底）**：未实现。当前无密钥时按钮置灰�
 
 验证：单词测试 87 项通过；node --check 通过；API 实测多方案/心跳/无时间上限；
 无头浏览器实测多方案切换、按人步骤、绘制、排序与 key 输入，控制台无报错。
+
+## 目标 17：已有/指定 link 参与规划（v1.7.12）
+
+1. 绘制工具生成的 link 不再只是叠加层：前端提交 `existing_links`，后端校验并传入
+   Plan/Generator/Fielder/Field/Bamboo。
+2. maximize 等模式优先选择包含已有 link 的起始三角形与分割点，复用已有 link 作为三边之一；
+   竹笋模式固定已有 link 的方向并计入出度上限。
+3. 已有 link 不重复计入新建 link/AP/钥匙，不参与「已有×已有」交叉判定；
+   结果返回 `existing_links` 与 `stats.existing_links/existing_links_reused`，前端统计卡与提示可见。
+4. 结果加载后回显 existing_links 到绘制层；portal 列表改变时清空旧下标绘制。
+
+验证：91 项单元测试通过；maximize `[[0,1]]` 45→44 links、reused 1；
+竹笋 3 层 `[[0,1]]` 15→14 links、reused 1、under_field 0。

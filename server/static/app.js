@@ -1057,6 +1057,16 @@
         this.planeZoom = 18;
         this._usedSet = new Set();
       }
+      // 结果里记录了本次规划使用的已有 link，回显时同步到绘制层。
+      if (result) {
+        this.drawEdges = Array.isArray(result.existing_links)
+          ? result.existing_links
+              .filter((l) => l && Number.isInteger(l.o)
+                && Number.isInteger(l.d) && l.o !== l.d)
+              .map((l) => [l.o, l.d])
+          : [];
+        if (this.onDrawChange) this.onDrawChange();
+      }
       this.drawPending = null;
       this.drawSnap = null;
       this.step.on = false;
@@ -2370,7 +2380,7 @@
       if (!map.drawEdges.length) {
         namesEl.textContent = map.drawPending != null
           ? `起点：${portalName(map.drawPending)}，再点另一个 portal 完成`
-          : '点击地图上的 portal 开始，再点另一个 portal 完成一条 link；只支持 portal ↔ portal，鼠标会自动吸附。';
+          : '点击地图上的 portal 开始，再点另一个 portal 画一条已有 link；生成时会优先围绕这些 link 规划并复用；鼠标自动吸附。';
         return;
       }
       const recent = map.drawEdges.slice(-3).map(([a, b]) =>
@@ -2379,7 +2389,7 @@
         + (map.drawEdges.length > 3 ? ` … 共 ${map.drawEdges.length} 条` : '')
         + (map.drawPending != null ? `；起点：${portalName(map.drawPending)}` : '');
     };
-    map.onDrawChange = update;
+    map.onDrawChange = () => { update(); saveForm(); };
     const setMode = (on) => {
       map.drawMode = !!on;
       btn.classList.toggle('active', map.drawMode);
@@ -2411,7 +2421,7 @@
       if (!map.drawEdges.length) return;
       map.drawEdges.pop();
       map.dirty = true;
-      update();
+      if (map.onDrawChange) map.onDrawChange();
     });
     window.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape' && map.drawMode) {
@@ -2717,6 +2727,7 @@
       zones_text: $('#zones') ? $('#zones').value.trim() : '',
       zones_blocked_text: $('#zones-blocked') ? $('#zones-blocked').value.trim() : '',
       start_vertices: $('#start-vertices') ? $('#start-vertices').value.trim() : '',
+      existing_links: (map.drawEdges || []).map(([a, b]) => [Number(a), Number(b)]),
     };
   }
 
@@ -2747,6 +2758,7 @@
     const text = localStorage.getItem('maxfield.portals');
     if (text) $('#portals').value = text;
     const form = localStorage.getItem('maxfield.form');
+    let savedExisting = null;
     if (form) {
       try {
         const p = JSON.parse(form);
@@ -2776,6 +2788,7 @@
         if (p.start_vertices && $('#start-vertices')) {
           $('#start-vertices').value = p.start_vertices;
         }
+        if (Array.isArray(p.existing_links)) savedExisting = p.existing_links;
         syncPresetFromLimit($('#under_field_limit').value);
         syncModeInputs();
       } catch (e) { /* ignore */ }
@@ -2790,6 +2803,16 @@
     updatePortalCount(parsed.warnings);
     updateEmptyHint();
     map.setData(parsed.portals, null);
+    if (savedExisting) {
+      const n = parsed.portals.length;
+      map.drawEdges = savedExisting
+        .filter((l) => Array.isArray(l) && l.length === 2
+          && Number.isInteger(l[0]) && Number.isInteger(l[1])
+          && l[0] >= 0 && l[1] >= 0 && l[0] < n && l[1] < n
+          && l[0] !== l[1])
+        .map((l) => [l[0], l[1]]);
+      if (map.onDrawChange) map.onDrawChange();
+    }
   }
 
   function wireForm() {
@@ -3026,7 +3049,10 @@
     state.portals = parsed.portals;
     updatePortalCount(parsed.warnings);
     updateEmptyHint();
+    // portal 列表变了，旧的绘制下标不再可信，清空绘制，避免 link 指到别的 portal。
+    map.clearDraw(true);
     map.setData(parsed.portals, null);
+    if (map.onDrawChange) map.onDrawChange();
     saveForm();
   }
 
@@ -3689,6 +3715,8 @@
         d: '理论所需 SBUL 总数（每 portal 最多 4 个，出度 8/16/24/32/40）' },
       { k: 'Field 下 link', v: fmtInt(s.under_field_links), cls: s.under_field_violations ? 'bad' : 'ok',
         d: `超过 ${fmtMeters(result.meta.params.under_field_limit || 0)} 的 ${fmtInt(s.under_field_violations)} 条` },
+      ...(s.existing_links ? [{ k: '已有 link', v: fmtInt(s.existing_links),
+        d: `优先复用，其中 ${fmtInt(s.existing_links_reused || 0)} 条进入 field` }] : []),
       { k: '跨区 link', v: s.cross_zone_links ? fmtInt(s.cross_zone_links) : '—',
         cls: s.cross_zone_links ? 'warn' : '',
         d: s.cross_zone_links ? '允许串区：优先同区，允许跨区' : '未填区域时为 —' },

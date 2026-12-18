@@ -39,7 +39,7 @@ class Fielder:
     """
     def __init__(self, graph, portals_gno, strategy='maximize',
                  max_depth=None, start_triple=None, pinned_start=False,
-                 zone_of=None):
+                 zone_of=None, existing_edges=None):
         """
         Create a new Fielder object.
 
@@ -69,6 +69,7 @@ class Fielder:
         self.start_triple = start_triple
         self.pinned_start = bool(pinned_start)
         self.zone_of = dict(zone_of) if zone_of else {}
+        self.existing_edges = set(existing_edges or ())
         #
         # Expose coordinates to the link builder so it can reject links
         # that would cross an existing link (Inress forbids crossings).
@@ -85,6 +86,14 @@ class Fielder:
         for a, b in itertools.combinations(triple, 2):
             zone = self._zone(a)
             if zone >= 0 and zone == self._zone(b):
+                score += 1
+        return score
+
+    def _existing_score(self, triple):
+        """Number of sides of ``triple`` that are existing links."""
+        score = 0
+        for a, b in itertools.combinations(triple, 2):
+            if (min(int(a), int(b)), max(int(a), int(b))) in self.existing_edges:
                 score += 1
         return score
 
@@ -176,7 +185,8 @@ class Fielder:
             # the most portals (they tend to succeed on the first
             # build attempt, which keeps the search from exploding).
             triples.sort(
-                key=lambda t: (-self._zone_score(t),
+                key=lambda t: (-self._existing_score(t),
+                               -self._zone_score(t),
                                -len(_interior_portals(
                                    self.portals_gno, t, pool))))
         for triple in triples:
@@ -185,7 +195,8 @@ class Fielder:
             #
             vertices = np.random.permutation(triple)
             fld = Field(vertices, exterior=True,
-                        zone_of=self.zone_of)
+                        zone_of=self.zone_of,
+                        existing_edges=self.existing_edges)
             #
             # Try to build fields within this field
             #

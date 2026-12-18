@@ -41,9 +41,10 @@ from . import csvimport, llm
 from .jobs import JobManager, _write_json_atomic
 from .maxfield.maxfield import (PortalParseError, __version__,
                                 parse_portal_text)
-from .planbuild import (_merge_zones, _parse_start_vertices, _parse_zones)
+from .planbuild import (_merge_zones, _parse_existing_links,
+                        _parse_start_vertices, _parse_zones)
 
-SERVER_VERSION = '1.7.11'
+SERVER_VERSION = '1.7.12'
 
 MAX_PORTALS_TEXT = 200_000
 
@@ -69,6 +70,7 @@ DEFAULT_PARAMS = {
     'zones_text': '',
     'zones_blocked_text': '',
     'start_vertices': '',
+    'existing_links': [],
 }
 
 PARAM_LIMITS = {
@@ -223,6 +225,7 @@ def _validate_request(body):
         'zones_text': zones_text,
         'zones_blocked_text': zones_blocked_text,
         'start_vertices': start_vertices,
+        'existing_links': params.get('existing_links') or [],
     }
     try:
         portals, _warnings = parse_portal_text(portals_text)
@@ -245,6 +248,12 @@ def _validate_request(body):
                               str(clean_params.get('mode') or 'maximize'))
     except ValueError as err:
         raise HTTPException(400, '指定顶点有误：{0}'.format(err))
+    try:
+        clean_params['existing_links'] = [
+            list(pair) for pair in _parse_existing_links(
+                clean_params.get('existing_links'), portals)]
+    except ValueError as err:
+        raise HTTPException(400, '已有 link 有误：{0}'.format(err))
     started_at = datetime.datetime.now().astimezone().isoformat(
         timespec='seconds')
     return {

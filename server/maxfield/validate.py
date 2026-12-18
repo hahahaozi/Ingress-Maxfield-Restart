@@ -86,6 +86,8 @@ def collect_fields(graph):
     links = sorted(graph.edges,
                    key=lambda edge: graph.edges[edge]['order'])
     for link in links:
+        if graph.edges[link].get('existing'):
+            continue
         for fld in graph.edges[link]['fields']:
             fields.append({'vertices': [int(i) for i in fld],
                            'order': int(graph.edges[link]['order']),
@@ -132,6 +134,8 @@ def validate_plan(graph, portals_gno, portals_dists,
     field_index = {tuple(sorted(f['vertices'])): i
                    for i, f in enumerate(fields)}
     for link in links:
+        if graph.edges[link].get('existing'):
+            continue
         order = int(graph.edges[link]['order'])
         origin = int(link[0])
         dest = int(link[1])
@@ -174,10 +178,13 @@ def validate_plan(graph, portals_gno, portals_dists,
     #
     crossings = []
     for i, link_a in enumerate(links):
+        existing_a = bool(graph.edges[link_a].get('existing'))
         order_a = int(graph.edges[link_a]['order'])
         a1 = portals_gno[link_a[0]]
         a2 = portals_gno[link_a[1]]
         for link_b in links[i + 1:]:
+            if existing_a and graph.edges[link_b].get('existing'):
+                continue
             if set(link_a) & set(link_b):
                 continue
             if _segments_cross(a1, a2,

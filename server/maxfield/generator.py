@@ -62,13 +62,18 @@ def _count_crossings(graph, portals_gno):
     all links of a complete plan.
     """
     coords = portals_gno
-    links = [(int(u), int(v)) for u, v in graph.edges()]
+    # Existing links may already cross each other in the user's data; only
+    # crossings involving a newly planned link make the plan invalid.
+    links = [(int(u), int(v), bool(data.get('existing')))
+             for u, v, data in graph.edges(data=True)]
     crossings = 0
     for i in range(len(links)):
-        a, b = links[i]
+        a, b, ea = links[i]
         pa, pb = coords[a], coords[b]
         for j in range(i + 1, len(links)):
-            c, d = links[j]
+            c, d, eb = links[j]
+            if ea and eb:
+                continue
             if len({a, b, c, d}) < 4:
                 continue
             if _segments_cross(pa, pb, coords[c], coords[d]):
@@ -102,6 +107,8 @@ def reset(graph):
     Returns: Nothing
     """
     for link in graph.edges:
+        if graph.edges[link].get('existing'):
+            continue
         graph.edges[link]['depends'] = []
         graph.edges[link]['fields'] = []
     for fld in graph.firstgen_fields:
@@ -150,6 +157,11 @@ class Generator:
         # Copy the original graph for completion
         #
         graph = copy.deepcopy(self.plan.graph)
+        existing_edges = {
+            (min(int(u), int(v)), max(int(u), int(v)))
+            for u, v, data in graph.edges(data=True)
+            if data.get('existing')
+        }
         #
         # Initialize fielder
         #
@@ -162,7 +174,8 @@ class Generator:
                                                None),
                           pinned_start=getattr(self.plan, 'pinned_start',
                                                False),
-                          zone_of=_zone_by_portal(self.plan))
+                          zone_of=_zone_by_portal(self.plan),
+                          existing_edges=existing_edges)
         #
         # Attempt to generate fields to fill the graph
         #
@@ -223,16 +236,19 @@ class Generator:
         #
         # Determine the maximum number of keys needed for any portal
         #
-        destination_portals = [link[1] for link in graph.edges]
-        graph.max_keys = np.max([
+        destination_portals = [link[1] for link in graph.edges
+                               if not graph.edges[link].get('existing')]
+        graph.max_keys = max(0, int(np.max([
             destination_portals.count(i)-portal['keys']
-            for i, portal in enumerate(self.plan.portals)])
+            for i, portal in enumerate(self.plan.portals)]))) if destination_portals else 0
         #
         # Save link and field numbers to graph
         #
-        graph.num_links = len(graph.edges)
+        graph.num_links = sum(1 for link in graph.edges
+                              if not graph.edges[link].get('existing'))
         graph.num_fields = np.sum([len(graph.edges[link]['fields'])
-                                   for link in graph.edges])
+                                   for link in graph.edges
+                                   if not graph.edges[link].get('existing')])
         #
         # Get final walking length if this plan for one agent
         #

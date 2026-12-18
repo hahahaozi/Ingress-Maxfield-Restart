@@ -77,8 +77,10 @@ def reorder_links_origin(graph):
     #
     # Get links in order
     #
-    link_orders = [graph.edges[link]['order'] for link in graph.edges]
-    ordered_links = [link for _, link in sorted(zip(link_orders, list(graph.edges)))]
+    ordered_links = [link for link in
+                     sorted((l for l in graph.edges
+                             if not graph.edges[l].get('existing')),
+                            key=lambda l: graph.edges[l]['order'])]
     #
     # Move links that do not complete fields closer to another
     # link from the same origin portal
@@ -144,8 +146,10 @@ def get_path_length(graph, portals_dists):
     #
     # Get links in order
     #
-    link_orders = [graph.edges[link]['order'] for link in graph.edges]
-    ordered_links = [link for _, link in sorted(zip(link_orders, list(graph.edges)))]
+    ordered_links = [link for link in
+                     sorted((l for l in graph.edges
+                             if not graph.edges[l].get('existing')),
+                            key=lambda l: graph.edges[l]['order'])]
     #
     # Get origin portals and generate 2-D array of portals between
     # which we must travel
@@ -371,8 +375,10 @@ def reorder_links_depends(graph, portals_dists, zone_of=None,
     #
     # Get links and dependencies in order
     #
-    link_orders = [graph.edges[link]['order'] for link in graph.edges]
-    ordered_links = [link for _, link in sorted(zip(link_orders, list(graph.edges)))]
+    ordered_links = [link for link in
+                     sorted((l for l in graph.edges
+                             if not graph.edges[l].get('existing')),
+                            key=lambda l: graph.edges[l]['order'])]
     ordered_links_depends = [graph.edges[link]['depends'] for link in ordered_links]
     #
     # Zone-aware cost: walking distance plus a penalty whenever the

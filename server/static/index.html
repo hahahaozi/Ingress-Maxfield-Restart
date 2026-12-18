@@ -202,13 +202,13 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
         <span class="sep"></span>
         <button type="button" id="step-toggle" title="按施工步骤逐步播放（←/→ 切换，空格播放）">步骤</button>
         <button type="button" id="gif-btn" title="任务完成后可按施工步骤生成 GIF 分帧图，可选帧数/尺寸/速度" disabled>GIF</button>
-        <button type="button" id="draw-toggle" title="绘制：点击两个 portal 画一条自定 link（鼠标自动吸附到 portal）">绘制</button>
+        <button type="button" id="draw-toggle" title="绘制：点击两个 portal 画一条已有 link；生成时优先复用，不重复计入新建 link/AP/钥匙（鼠标自动吸附到 portal）">绘制</button>
         <button type="button" id="sel-toggle" title="分区：用矩形/多边形/圆形在地图上圈选 portal，加入左侧「区域软约束」的分区">分区</button>
       </div>
       <div id="draw-panel" class="sel-panel" hidden>
         <div class="sel-head">绘制 <button type="button" id="draw-close" class="sel-x" title="关闭">×</button></div>
         <div class="sel-count" id="draw-count">已绘制 0 条</div>
-        <div class="sel-names" id="draw-names">点击地图上的 portal 开始，再点另一个 portal 完成一条 link；只支持 portal ↔ portal，鼠标会自动吸附。</div>
+        <div class="sel-names" id="draw-names">点击地图上的 portal 开始，再点另一个 portal 画一条已有 link；生成时会优先围绕这些 link 规划并复用，不重复计入新建 link/AP/钥匙；鼠标自动吸附到 portal。</div>
         <div class="sel-actions">
           <button type="button" id="draw-undo" class="ghost">撤销上一条</button>
           <button type="button" id="draw-clear" class="ghost">清空绘制</button>
@@ -382,6 +382,6 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
   </div>
 </div>
 
-<script src="/static/app.js?v=66"></script>
+<script src="/static/app.js?v=67"></script>
 </body>
 </html>

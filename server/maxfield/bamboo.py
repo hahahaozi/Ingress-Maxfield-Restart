@@ -610,7 +610,8 @@ def _heuristic_root_candidates(left, x, y, n, layer, seed,
 
 def _plan_bamboo_heuristic(points, x, y, left, dist, layers, forced_tri,
                            limit, sbul, seed, deadline, out_limit,
-                           progress=None):
+                           progress=None, existing_dirs=None,
+                           existing_keys=None, existing_out=None):
     """Large-portal-set bamboo planner (targeted recursive search)."""
     explicit = layers if isinstance(layers, int) else None
     targets = ([explicit] if explicit is not None
@@ -635,7 +636,10 @@ def _plan_bamboo_heuristic(points, x, y, left, dist, layers, forced_tri,
             return None
         try:
             return _build_plan_info(points, dist, root, tri, outer_set,
-                                    limit, target, out_limit)
+                                    limit, target, out_limit,
+                                    existing_dirs=existing_dirs,
+                                    existing_keys=existing_keys,
+                                    existing_out=existing_out)
         except _OrientFailed:
             return None
 
@@ -674,6 +678,13 @@ def _plan_bamboo_heuristic(points, x, y, left, dist, layers, forced_tri,
         cands = _heuristic_root_candidates(
             left, x, y, len(points), target, seed,
             forced_tri=forced_tri, fallback_tri=None)
+        if existing_keys:
+            def _score(tri):
+                return sum(
+                    1 for a, b in ((tri[0], tri[1]), (tri[1], tri[2]),
+                                   (tri[2], tri[0]))
+                    if (min(a, b), max(a, b)) in existing_keys)
+            cands = sorted(cands, key=lambda t: -_score(t))
         if fallback_tri is not None and fallback_info is not None:
             # We already have a valid fallback; only spend a short budget
             # looking for a more compact (smaller-area) outer triangle.
@@ -707,7 +718,8 @@ def _plan_bamboo_heuristic(points, x, y, left, dist, layers, forced_tri,
     return None
 
 
-def _orient_edges(points, edges, outer_set, out_limit, limit, dist):
+def _orient_edges(points, edges, outer_set, out_limit, limit, dist,
+                   existing_dirs=None, existing_out=None):
     """
     Choose an origin endpoint for every undirected edge under outbound caps.
 
@@ -718,11 +730,21 @@ def _orient_edges(points, edges, outer_set, out_limit, limit, dist):
     """
     n = len(points)
     m = len(edges)
+    existing_dirs = existing_dirs or {}
+    existing_out = existing_out or {}
+    fixed = {}
+    new_count = 0
     S = ('s',)
     T = ('t',)
     G = nx.DiGraph()
     allowed = []
     for idx, (u, v) in enumerate(edges):
+        key = (u, v) if u < v else (v, u)
+        if key in existing_dirs:
+            fixed[idx] = existing_dirs[key]
+            allowed.append([])
+            continue
+        new_count += 1
         e = ('e', idx)
         G.add_edge(S, e, capacity=1)
         ends = []
@@ -731,15 +753,19 @@ def _orient_edges(points, edges, outer_set, out_limit, limit, dist):
             G.add_edge(e, ('v', origin), capacity=1)
         allowed.append(ends)
     for i in range(n):
-        G.add_edge(('v', i), T, capacity=int(out_limit))
+        cap = max(0, int(out_limit) - int(existing_out.get(i, 0)))
+        G.add_edge(('v', i), T, capacity=cap)
     try:
         value, flow = nx.maximum_flow(G, S, T)
     except Exception:
         return None
-    if value < m:
+    if value < new_count:
         return None
     result = []
     for idx, (u, v) in enumerate(edges):
+        if idx in fixed:
+            result.append(tuple(fixed[idx]))
+            continue
         e = ('e', idx)
         chosen = None
         for origin in allowed[idx]:
@@ -752,7 +778,8 @@ def _orient_edges(points, edges, outer_set, out_limit, limit, dist):
     return result
 
 
-def _order_edges_no_cover(points, edges, oriented, edge_fields, edge_key_to_id):
+def _order_edges_no_cover(points, edges, oriented, edge_fields, edge_key_to_id,
+                           existing_keys=None):
     """Order/orient fields so every link is thrown from an uncovered portal.
 
     For every link e whose origin is strictly inside field f, require e to be
@@ -766,6 +793,9 @@ def _order_edges_no_cover(points, edges, oriented, edge_fields, edge_key_to_id):
     fields it closes.
     """
     m = len(edges)
+    existing_keys = set(existing_keys or ())
+    existing_ids = {i for i, key in enumerate(edges) if key in existing_keys}
+    new_ids = [i for i in range(m) if i not in existing_ids]
     field_tris = []
     seen = set()
     for lst in edge_fields:
@@ -792,16 +822,16 @@ def _order_edges_no_cover(points, edges, oriented, edge_fields, edge_key_to_id):
     succ = [set() for _ in range(m)]
     indeg = [0] * m
     inside_edges_by_field = [[] for _ in field_tris]
-    for eid in range(m):
+    for eid in new_ids:
         origin = oriented[eid][0]
         for fid in portal_fields[origin]:
             inside_edges_by_field[fid].append(eid)
             for g in field_edges[fid]:
-                if g == eid or g in succ[eid]:
+                if g == eid or g in existing_ids or g in succ[eid]:
                     continue
                 succ[eid].add(g)
                 indeg[g] += 1
-    heap = [i for i in range(m) if indeg[i] == 0]
+    heap = [i for i in new_ids if indeg[i] == 0]
     heapq.heapify(heap)
     edge_order = []
     while heap:
@@ -811,23 +841,29 @@ def _order_edges_no_cover(points, edges, oriented, edge_fields, edge_key_to_id):
             indeg[g] -= 1
             if indeg[g] == 0:
                 heapq.heappush(heap, g)
-    if len(edge_order) != m:
+    if len(edge_order) != len(new_ids):
         raise _OrientFailed(
             'field 包含约束存在环，无法安排「无 field 下 link」的施工顺序。')
-    pos = [0] * m
+    pos = [-10 ** 9] * m
+    for i, eid in enumerate(sorted(existing_ids)):
+        pos[eid] = -1 - i
     for i, eid in enumerate(edge_order):
         pos[eid] = i
-    fields_by_pos = [[] for _ in range(m)]
+    fields_by_pos = [[] for _ in range(len(new_ids))]
     deps_by_edge = [set() for _ in range(m)]
     for fid, ids in enumerate(field_edges):
+        if all(g in existing_ids for g in ids):
+            continue
         closing = max(ids, key=lambda g: pos[g])
+        if closing in existing_ids:
+            continue
         fields_by_pos[pos[closing]].append(fid)
         # The closing edge must wait for the other two sides of the field,
         # and also for every link whose origin lies inside this field:
         # otherwise a simultaneous/parallel schedule could finish the field
         # before one of those links is thrown, creating a field-under link.
         for g in ids:
-            if g != closing:
+            if g != closing and g not in existing_ids:
                 deps_by_edge[closing].add(g)
         for g in inside_edges_by_field[fid]:
             if g != closing:
@@ -843,7 +879,9 @@ def _order_edges_no_cover(points, edges, oriented, edge_fields, edge_key_to_id):
 
 
 def _build_plan_info(points, dist, root, outer_tri, outer_set, limit,
-                     n_layers, out_limit=_OUTGOING_LIMIT):
+                     n_layers, out_limit=_OUTGOING_LIMIT,
+                     existing_dirs=None, existing_keys=None,
+                     existing_out=None):
     """Flatten recursive tree into ordered links/fields/depends + orient."""
     edges = []
     edge_fields = []
@@ -901,7 +939,9 @@ def _build_plan_info(points, dist, root, outer_tri, outer_set, limit,
             })
 
     split(root, root_bnd)
-    oriented = _orient_edges(points, edges, outer_set, out_limit, limit, dist)
+    oriented = _orient_edges(points, edges, outer_set, out_limit, limit, dist,
+                             existing_dirs=existing_dirs,
+                             existing_out=existing_out)
     if oriented is None:
         raise _OrientFailed(
             '找到了竹笋几何结构，但在出度上限（每个 portal 最多 {0} 条出站 '
@@ -909,7 +949,8 @@ def _build_plan_info(points, dist, root, outer_tri, outer_set, limit,
             '位置。'.format(
                 int(out_limit)))
     order, fields, depends = _order_edges_no_cover(
-        points, edges, oriented, edge_fields, edge_key_to_id)
+        points, edges, oriented, edge_fields, edge_key_to_id,
+        existing_keys=existing_keys)
     return {
         'order': order,
         'fields': fields,
@@ -917,6 +958,8 @@ def _build_plan_info(points, dist, root, outer_tri, outer_set, limit,
         'layers': int(n_layers),
         'counts': _counts(n_layers),
         'score': len(order),
+        'existing_reused': len(set(edge_key_to_id) &
+                               set(existing_keys or ())),
     }
 
 
@@ -924,9 +967,29 @@ class _OrientFailed(Exception):
     pass
 
 
+def _existing_info(existing_links):
+    """Normalise existing link list into (dirs, keys, out_counts)."""
+    dirs = {}
+    out_counts = {}
+    for item in existing_links or ():
+        try:
+            o, d = int(item[0]), int(item[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if o == d:
+            continue
+        key = (o, d) if o < d else (d, o)
+        if key in dirs:
+            continue
+        dirs[key] = (o, d)
+        out_counts[o] = out_counts.get(o, 0) + 1
+    return dirs, set(dirs), out_counts
+
+
 def _find_plan_for_layer(points, x, y, left, levels, dist, layer, outer_limit,
                          sbul, seed, deadline, state, out_limit,
-                         forced_tri=None):
+                         forced_tri=None, existing_dirs=None,
+                         existing_keys=None, existing_out=None):
     if forced_tri is not None:
         candidates = [tuple(forced_tri)]
     else:
@@ -934,6 +997,13 @@ def _find_plan_for_layer(points, x, y, left, levels, dist, layer, outer_limit,
                                       seed)
     if not candidates:
         return None
+    if existing_keys:
+        def _score(tri):
+            return sum(
+                1 for a, b in ((tri[0], tri[1]), (tri[1], tri[2]),
+                               (tri[2], tri[0]))
+                if (min(a, b), max(a, b)) in existing_keys)
+        candidates = sorted(candidates, key=lambda t: -_score(t))
     for tri in candidates:
         if time.time() > deadline:
             raise TimeoutError('竹笋求解超时')
@@ -949,7 +1019,10 @@ def _find_plan_for_layer(points, x, y, left, levels, dist, layer, outer_limit,
             continue
         try:
             return _build_plan_info(points, dist, root, tri, outer_set,
-                                    outer_limit, layer, out_limit)
+                                    outer_limit, layer, out_limit,
+                                    existing_dirs=existing_dirs,
+                                    existing_keys=existing_keys,
+                                    existing_out=existing_out)
         except _OrientFailed:
             continue
     return None
@@ -958,7 +1031,7 @@ def _find_plan_for_layer(points, x, y, left, levels, dist, layer, outer_limit,
 def plan_bamboo(portals_gno, portals, layers, sbul=None,
                 under_field_limit=2000.0, time_limit=120.0,
                 seed=20261214, dist=None, out_limit=_OUTGOING_LIMIT,
-                start_vertices=None, progress=None):
+                start_vertices=None, progress=None, existing_links=None):
     """
     Build a homogeneous (bamboo) field plan of ``layers`` layers.
 
@@ -974,6 +1047,7 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
     ``progress`` is an optional ``progress(fraction, message)`` callback.
     """
     layers = _parse_layers(layers)
+    existing_dirs, existing_keys, existing_out = _existing_info(existing_links)
     pts = np.asarray(portals_gno, dtype=float)
     n = len(pts)
     if n < _need_portals(_MIN_LAYER):
@@ -1025,7 +1099,9 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
             _emit_progress(progress, 0.16, '竹笋：快速几何搜索')
             info = _plan_bamboo_heuristic(
                 pts, x, y, left, dist, layers, forced_tri, limit,
-                sbul, seed, deadline, out_limit, progress=progress)
+                sbul, seed, deadline, out_limit, progress=progress,
+                existing_dirs=existing_dirs, existing_keys=existing_keys,
+                existing_out=existing_out)
             if info is not None:
                 return info
             if explicit is not None:
@@ -1085,7 +1161,10 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
             break
         info = _find_plan_for_layer(pts, x, y, left, levels, dist, target,
                                     limit, sbul, seed, deadline, state,
-                                    out_limit, forced_tri=forced_tri)
+                                    out_limit, forced_tri=forced_tri,
+                                    existing_dirs=existing_dirs,
+                                    existing_keys=existing_keys,
+                                    existing_out=existing_out)
         if info is not None:
             return info
     raise BambooError(
@@ -1097,19 +1176,36 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
 
 def build_bamboo_plan(plan, layers=3, under_field_limit=2000.0,
                       time_limit=120.0, seed=20261214, start_vertices=None,
-                      progress=None):
+                      progress=None, existing_links=None):
     """Fill ``plan.graph`` with a bamboo (homogeneous field) plan."""
     portals = plan.portals
     sbul = [bool(p.get('sbul')) for p in portals]
+    if existing_links is None:
+        existing_links = [
+            (int(u), int(v)) for u, v, data in plan.graph.edges(data=True)
+            if data.get('existing')]
     info = plan_bamboo(
         plan.portals_gno, portals, layers, sbul=sbul,
         under_field_limit=under_field_limit, time_limit=time_limit,
         seed=seed, dist=plan.portals_dists, start_vertices=start_vertices,
-        progress=progress)
+        progress=progress, existing_links=existing_links)
     order = info['order']
     graph = plan.graph
     graph.remove_edges_from(list(graph.edges))
     graph.link_order = []
+    existing_keys = set()
+    idx = 0
+    for o, d in existing_links or ():
+        o, d = int(o), int(d)
+        if o == d:
+            continue
+        key = (o, d) if o < d else (d, o)
+        if key in existing_keys:
+            continue
+        existing_keys.add(key)
+        graph.add_edge(o, d, order=-1 - idx, reversible=False,
+                       fields=[], depends=[], existing=True)
+        idx += 1
     for i, (o, d) in enumerate(order):
         graph.add_edge(int(o), int(d), order=i, reversible=False,
                        fields=[list(f) for f in info['fields'][i]],

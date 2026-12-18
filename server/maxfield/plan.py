@@ -53,7 +53,8 @@ class Plan:
     """
     def __init__(self, portals, num_agents=1, verbose=False,
                  field_strategy='maximize', field_max_depth=None,
-                 field_start=None, zone_of=None, zone_strict=None):
+                 field_start=None, zone_of=None, zone_strict=None,
+                 existing_links=None):
         """
         Initialize a new Plan object.
 
@@ -147,6 +148,29 @@ class Plan:
             self.graph.add_node(i)
             self.graph.nodes[i]['sbul'] = portal['sbul']
             self.graph.nodes[i]['keys'] = portal['keys']
+        #
+        # Pre-existing links drawn/supplied by the user.  They are seeded
+        # directly into the graph so every generated plan reuses them:
+        # they have a negative order (built before any new link), are not
+        # reversible and are excluded from new-link/AP/order statistics.
+        #
+        self.existing_links = []
+        seen = set()
+        n_portals = len(self.portals)
+        for item in existing_links or []:
+            try:
+                a, b = int(item[0]), int(item[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if a == b or not (0 <= a < n_portals and 0 <= b < n_portals):
+                continue
+            key = (min(a, b), max(a, b))
+            if key in seen:
+                continue
+            seen.add(key)
+            self.graph.add_edge(a, b, order=-len(seen), reversible=False,
+                                fields=[], depends=[], existing=True)
+            self.existing_links.append((a, b))
 
     def optimize(self, num_field_iterations=1000, num_cpus=1,
                  progress=None, pool=None, path_first=False):

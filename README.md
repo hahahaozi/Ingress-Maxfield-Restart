@@ -354,7 +354,11 @@ SBUL 总数；`key_preparation.txt / .csv` 增加 `SBUL` 列，页面「钥匙�
 - 地图右上「隐藏未使用 portal」默认开启：结果加载后仅显示参与 link/field 的 portal，
   适配视图也按已用 portal 计算；可随时在左侧取消勾选恢复全部。
 - 地图工具栏新增「绘制」：点击两个 portal 即画一条自定 link（自动吸附，仅 portal↔portal），
-  支持撤销/清空/退出，绘制管线在结果之上单独显示，不影响计算结果。
+  支持撤销/清空/退出；绘制的 link 作为「已有 link」传给后端（`params.existing_links`），
+  会真正参与规划：maximize 等模式优先围绕已有 link 选起始三角形与分割点、复用其作为 field 的边，
+  竹笋模式会固定其方向并计入出度。已有 link 不重复计入新建 link 数/AP/钥匙，也不参与交叉校验；
+  结果回显 `existing_links` 与 `stats.existing_links/existing_links_reused`，左侧概况显示「已有 link」，
+  未全部复用时给出提示。绘制状态随表单保存在本机浏览器。
 - 工具栏文案改为 `Field / Links / Portals`；「钥匙与准备」支持按 portal / SBUL / 需要 key /
   现有 key / 待准备 key 排序与正倒序切换；「现有」列可直接输入 key 数量并保存在本机浏览器，
   「待准备」实时重算（MoreKeys 行仍固定为 0）。

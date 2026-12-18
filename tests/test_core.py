@@ -47,6 +47,20 @@ class PlanbuildHelpersTest(unittest.TestCase):
         self.assertEqual(parsed[0]['keys'], 2)
         self.assertTrue(parsed[0]['sbul'])
 
+    def test_parse_existing_links_normalises_and_validates(self):
+        from server.planbuild import _parse_existing_links
+        portals = [{'name': str(i)} for i in range(5)]
+        self.assertEqual(
+            _parse_existing_links([{'o': 0, 'd': 1}, [1, 0], [2, 3]],
+                                  portals),
+            [(0, 1), (2, 3)])
+        self.assertEqual(_parse_existing_links('[[3, 4]]', portals),
+                         [(3, 4)])
+        for bad in ([[0, 0]], [[0, 9]], [[0, 1, 2]], [['a', 1]],
+                    [[True, 1]], 'not json', [[0, 1.5]]):
+            with self.assertRaises(ValueError):
+                _parse_existing_links(bad, portals)
+
 
 class PortalParsingTest(unittest.TestCase):
 
@@ -411,6 +425,79 @@ class PlanBuildTest(unittest.TestCase):
             self.assertTrue(row['more_keys'])
             self.assertEqual(row['remaining'], 0)
         self.assertTrue(all(len(items) == 0 for items in result['agent_keys']))
+
+    def test_existing_link_is_reused_not_counted_as_new(self):
+        params = {
+            'num_agents': 1,
+            'num_field_iterations': 20,
+            'num_cpus': 1,
+            'output_csv': False,
+            'images': False,
+            'step_plots': False,
+        }
+        base = run(self.text, params)
+        first = base['links'][0]
+        existing = [[first['o'], first['d']]]
+        result = run(self.text, dict(params, existing_links=existing))
+        stats = result['stats']
+        self.assertEqual(stats['existing_links'], 1)
+        self.assertEqual(stats['existing_links_reused'], 1)
+        self.assertEqual(stats['num_links'], base['stats']['num_links'] - 1)
+        self.assertEqual(result['existing_links'],
+                         [{'o': existing[0][0], 'd': existing[0][1]}])
+        self.assertEqual(result['links'][0]['order'], 0)
+        self.assertEqual(stats['crossings'], 0)
+        self.assertEqual(stats['under_field_violations'], 0)
+        for link in result['links']:
+            self.assertNotIn(
+                (min(link['o'], link['d']), max(link['o'], link['d'])),
+                {(min(*existing[0]), max(*existing[0]))})
+        # keys are only needed for newly built links
+        dests = [l['d'] for l in result['links']]
+        needed = {row['portal']: row['needed'] for row in result['key_prep']}
+        for i, n in needed.items():
+            self.assertEqual(n, dests.count(i))
+
+    def test_bamboo_existing_link_is_reused(self):
+        params = {
+            'mode': 'bamboo',
+            'layers': 3,
+            'num_agents': 1,
+            'num_cpus': 1,
+            'output_csv': False,
+            'images': False,
+            'step_plots': False,
+            'bamboo_time_limit': 30,
+        }
+        base = run(self._bamboo_text(3), params)
+        first = base['links'][0]
+        existing = [[first['o'], first['d']]]
+        result = run(self._bamboo_text(3),
+                     dict(params, existing_links=existing))
+        stats = result['stats']
+        self.assertEqual(stats['existing_links'], 1)
+        self.assertEqual(stats['existing_links_reused'], 1)
+        self.assertEqual(stats['num_links'], base['stats']['num_links'] - 1)
+        self.assertEqual(stats['num_fields'], base['stats']['num_fields'])
+        self.assertEqual(stats['under_field_links'], 0)
+        self.assertEqual(stats['crossings'], 0)
+        self.assertEqual(result['links'][0]['order'], 0)
+
+    def test_existing_links_api_validation(self):
+        from fastapi.testclient import TestClient
+        from server.app import create_app
+        with TestClient(create_app(ROOT)) as client:
+            bad = client.post('/api/plan', json={
+                'portals': self.text,
+                'params': {'existing_links': [[0, 99]]},
+            })
+            badself = client.post('/api/plan', json={
+                'portals': self.text,
+                'params': {'existing_links': [[1, 1]]},
+            })
+        self.assertEqual(bad.status_code, 400, bad.text)
+        self.assertIn('已有 link', bad.text)
+        self.assertEqual(badself.status_code, 400, badself.text)
 
     def test_theoretical_out_limit_40_and_sbul_usage(self):
         import networkx as nx
