@@ -226,7 +226,7 @@ docker run -d -p 8000:8000 -v maxfield-data:/app/data ingress-maxfield
   "under_field_limit": 2000,     // 面下方 link 长度上限（米，0=关闭检测）
   "mode": "maximize",            // maximize / single / dual / triple / bamboo
   "layers": 3,                   // 仅 bamboo：竹笋层数 3–7 或 "max"
-  "bamboo_time_limit": 120,      // 仅 bamboo：几何求解时限（秒）
+  "bamboo_time_limit": 120,      // 仅 bamboo：几何求解时限（秒）；0 = 不设时间上限
   "zones_text": "",              // 可选「允许串区」：每行「区域名: portal 名, …」（软偏好，允许跨区）
   "zones_blocked_text": "",      // 可选「禁止串区」：每行「区域名: portal 名, …」（软提醒：施工顺序跨区计数）
   "start_vertices": "",          // 可选指定顶点：按模式 1–3 个已知 portal 名（单顶点 1 / 双顶点 1–2 / 三顶点 1–3 / 最大化 3；竹笋 3 个外层顶点）
@@ -325,7 +325,8 @@ pip install httpx2   # starlette 1.10 的 TestClient 依赖 httpx2
 - 校验器把恰好落在三角形边或顶点上的 portal 视为外部（带相对容差），避免浮点误差误判；
 - 竹笋是确定性几何求解，不使用 `num_field_iterations`、区域约束；默认优先尝试面积较小的可行外层
   三角形，也可以在「指定顶点」填 3 个 portal 名锁定外层三角形（v1.7.6）；
-  找不到满足层数的结构时任务报错并说明原因（不降级）；`bamboo_time_limit` 默认 120 秒；
+  找不到满足层数的结构时任务报错并说明原因（不降级）；`bamboo_time_limit` 默认 120 秒，
+  传 0 表示不设时间上限；
 - 单/双/三顶点模式仍是启发式模板：改变嵌套形状、共享顶点/边、link 顺序与 key 需求。
 
 **设计阶段理论模型（v1.7.3）**：所有模式统一按每个 portal 最多 4 个 SBUL 计算，
@@ -340,7 +341,8 @@ SBUL 总数；`key_preparation.txt / .csv` 增加 `SBUL` 列，页面「钥匙�
 「预计剩余时间」不再继续增长，改为提示「进度超过 20 秒未更新，等待计算进程…」（v1.7.8）。
 
 API：`params.mode` ∈ `maximize` / `single` / `dual` / `triple` / `bamboo`；
-`bamboo` 必选 `params.layers`（3–7 的整数或 `"max"`），可选 `params.bamboo_time_limit`（秒，默认 120）。
+`bamboo` 必选 `params.layers`（3–7 的整数或 `"max"`），可选 `params.bamboo_time_limit`
+（秒，默认 120；0 或负数表示不设时间上限）。
 结果 `stats.mode`、`stats.layers`（嵌套层数）与 `warnings` 回显实际模式与忽略项提示。
 
 ## 11. 路线图

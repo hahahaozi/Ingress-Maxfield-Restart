@@ -43,7 +43,7 @@ from .maxfield.maxfield import (PortalParseError, __version__,
                                 parse_portal_text)
 from .planbuild import (_merge_zones, _parse_start_vertices, _parse_zones)
 
-SERVER_VERSION = '1.7.9'
+SERVER_VERSION = '1.7.10'
 
 MAX_PORTALS_TEXT = 200_000
 
@@ -59,6 +59,7 @@ DEFAULT_PARAMS = {
     'step_plots': False,
     'mode': 'maximize',
     'layers': 3,
+    'bamboo_time_limit': 120.0,
     'build_segments': 10,
     'path_first': True,
     'agent_strategy': 'simultaneous',
@@ -77,6 +78,7 @@ PARAM_LIMITS = {
     'max_route_runtime': (1.0, 3600.0, 'float'),
     'under_field_limit': (0.0, 100_000.0, 'float'),
     'walk_pace': (5.0, 60.0, 'float'),
+    'bamboo_time_limit': (0.0, 1_000_000_000.0, 'float'),
 }
 
 # Generation modes. "maximize" is the classical random-search planner;
@@ -208,6 +210,7 @@ def _validate_request(body):
         'step_plots': _bool_param(params, 'step_plots'),
         'mode': _mode_param(params),
         'layers': _layers_param(params),
+        'bamboo_time_limit': _float_param(params, 'bamboo_time_limit'),
         'build_segments': _int_param(params, 'build_segments'),
         'path_first': _bool_param(params, 'path_first'),
         'agent_strategy': _agent_strategy_param(params),

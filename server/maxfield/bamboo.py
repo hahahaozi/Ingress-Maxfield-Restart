@@ -994,7 +994,12 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
         dist = np.hypot(diff[..., 0], diff[..., 1]) * _R
     x = pts[:, 0].astype(float)
     y = pts[:, 1].astype(float)
-    deadline = time.time() + max(1.0, float(time_limit))
+    if time_limit is None or float(time_limit) <= 0:
+        deadline = float('inf')
+        time_label = '无上限'
+    else:
+        deadline = time.time() + max(1.0, float(time_limit))
+        time_label = '{0:.1f} 秒'.format(max(1.0, float(time_limit)))
     max_dp = explicit if explicit is not None else _MAX_LAYER
     forced_tri = None
     if start_vertices is not None:
@@ -1024,14 +1029,24 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
             if info is not None:
                 return info
             if explicit is not None:
-                raise BambooError(
-                    'portal 较多（{0} 个），已使用快速几何搜索，但未在 '
-                    '{1:.1f} 秒内找到满足 {2} 层的竹笋方案。'.format(
-                        n, max(1.0, float(time_limit)), explicit))
-            raise BambooError(
-                'portal 较多（{0} 个），已使用快速几何搜索，但未在 '
-                '{1:.1f} 秒内找到至少 3 层的竹笋方案。'.format(
-                    n, max(1.0, float(time_limit))))
+                if time_label == '无上限':
+                    msg = ('portal 较多（{0} 个），已使用快速几何搜索'
+                           '（无时间上限），仍未找到满足 {1} 层的竹笋方案。'
+                           .format(n, explicit))
+                else:
+                    msg = ('portal 较多（{0} 个），已使用快速几何搜索，'
+                           '但未在 {1} 内找到满足 {2} 层的竹笋方案。'
+                           .format(n, time_label, explicit))
+                raise BambooError(msg)
+            if time_label == '无上限':
+                msg = ('portal 较多（{0} 个），已使用快速几何搜索'
+                       '（无时间上限），仍未找到至少 3 层的竹笋方案。'
+                       .format(n))
+            else:
+                msg = ('portal 较多（{0} 个），已使用快速几何搜索，'
+                       '但未在 {1} 内找到至少 3 层的竹笋方案。'
+                       .format(n, time_label))
+            raise BambooError(msg)
         dp_progress = None
         if progress is not None:
             def dp_progress(frac, msg):
@@ -1040,9 +1055,9 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
             left, x, y, n, max_dp, deadline, progress=dp_progress)
     except TimeoutError:
         raise BambooError(
-            '竹笋层数 DP 在 {0:.1f} 秒内未完成（portal 较多时最大层数枚举'
+            '竹笋层数 DP 在 {0}内未完成（portal 较多时最大层数枚举'
             '较慢）；请减少 portal 数量或直接指定 3–7 层。'.format(
-                max(1.0, float(time_limit))))
+                time_label))
     if explicit is not None:
         if explicit > geom_max:
             raise BambooError(
@@ -1074,8 +1089,8 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
         if info is not None:
             return info
     raise BambooError(
-        '在 {0:.1f} 秒内没有找到满足层数/出度限制的竹笋方案'
-        '（请求 {1}）。'.format(max(1.0, float(time_limit)),
+        '在 {0}内没有找到满足层数/出度限制的竹笋方案'
+        '（请求 {1}）。'.format(time_label,
                                  layers if explicit is None
                                  else '{0} 层'.format(explicit)))
 
