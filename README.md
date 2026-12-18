@@ -350,7 +350,8 @@ SBUL 总数；`key_preparation.txt / .csv` 增加 `SBUL` 列，页面「钥匙�
   seed 与候选洗牌生成多套方案；结果按「实际使用的 portal 集合」区分方案，同一批 portal
   只保留 `stats.build_time_s` 最短的一套（`_dedupe_solutions`），不同方案使用不同的 portal。
   结果顶层保留最快一套并附带 `solutions` 列表，每套可独立查看，额外方案输出文件保存在
-  `solutions/solN/`，前端地图上方出现「方案 1/2/…」切换条；`stats.used_portals` 记录实际使用数。
+  `solutions/solN/`，前端地图上方出现「方案 1/2/…」切换条；`stats.used_portals` 记录实际使用数，
+  竹笋方案的 portal AP 只按实际使用的 portal 计算，切换方案时地图立即重绘。
 - 多人步骤支持按探员筛选（步骤条「全部探员/探员 N」下拉），播放/上一步/下一步在筛选后的
   步骤序列内运行，并保留全局步骤说明。
 - 地图右上「隐藏未使用 portal」默认开启：结果加载后仅显示参与 link/field 的 portal，

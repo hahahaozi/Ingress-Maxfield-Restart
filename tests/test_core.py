@@ -1308,6 +1308,10 @@ class MultiSolutionTest(unittest.TestCase):
         from server.planbuild import _solution_portal_set, _solution_time_key
         sets = [_solution_portal_set(s) for s in solutions]
         self.assertEqual(len(set(sets)), 3)
+        for s in solutions:
+            self.assertEqual(s['stats']['used_portals'], len(_solution_portal_set(s)))
+            self.assertEqual(s['stats']['ap_portals'],
+                             1750 * s['stats']['used_portals'])
         times = [_solution_time_key(s)[0] for s in solutions]
         self.assertEqual(times, sorted(times))
         self.assertTrue(os.path.isdir(os.path.join(tmp, 'solutions', 'sol2')))

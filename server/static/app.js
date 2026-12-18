@@ -1076,6 +1076,8 @@
       this.updateStepUI();
       if (!keepView) this.fit();
       this.updateScale();
+      // 切换方案时 keepView=true，仍需立即重绘地图上的 portal/link/field。
+      this.dirty = true;
     }
 
     fit() {
@@ -3661,7 +3663,7 @@
       + sols.map((s, i) => {
         const st = (s.stats) || {};
         return `<button type="button" class="sol-btn${i === state.solutionIndex ? ' active' : ''}" data-sol="${i}"
-          title="AP ${fmtInt(st.ap || 0)} · link ${fmtInt(st.num_links || 0)} · field ${fmtInt(st.num_fields || 0)}">`
+          title="AP ${fmtInt(st.ap || 0)} · 使用 ${fmtInt(st.used_portals || 0)} 个 PO · link ${fmtInt(st.num_links || 0)} · field ${fmtInt(st.num_fields || 0)}">`
           + `方案 ${i + 1}</button>`;
       }).join('');
     $$('.sol-btn', bar).forEach((btn) => {
@@ -3698,13 +3700,17 @@
     const s = result.stats;
     const pane = $('#tab-stats');
     const area = result.fields.reduce((acc, f) => acc + (f.area_m2 || 0), 0);
-    const perPortal = s.num_portals ? Math.round(s.ap / s.num_portals) : 0;
+    const usedPortals = s.used_portals || s.num_portals;
+    const perPortal = usedPortals ? Math.round(s.ap / usedPortals) : 0;
     const cards = [
       { k: '总 AP', v: fmtInt(s.ap), cls: 'hot',
         d: `portal ${fmtInt(s.ap_portals)} · link ${fmtInt(s.ap_links)} · field ${fmtInt(s.ap_fields)}` },
       { k: 'link 数', v: fmtInt(s.num_links), d: '每条 link 313 AP' },
       { k: 'field 数', v: fmtInt(s.num_fields), d: '每个 field 1250 AP' },
-      { k: 'AP / portal', v: fmtInt(perPortal), d: '越高越好' },
+      { k: 'AP / portal', v: fmtInt(perPortal),
+        d: s.used_portals
+          ? `使用 ${fmtInt(s.used_portals)} / 输入 ${fmtInt(s.num_portals)} 个 portal · 越高越好`
+          : '越高越好' },
       { k: s.agent_strategy === 'simultaneous' ? '全员步行' : '单 agent 总长',
         v: (((s.total_walk_m != null ? s.total_walk_m : s.single_agent_length_m) || 0) / 1000).toFixed(2), u: 'km',
         d: s.agent_strategy === 'simultaneous'

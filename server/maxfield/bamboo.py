@@ -1253,6 +1253,17 @@ def build_bamboo_plan(plan, layers=3, under_field_limit=2000.0,
         graph.link_order.append((int(o), int(d)))
     graph.num_links = len(order)
     graph.num_fields = sum(len(f) for f in info['fields'])
+    used_ids = set()
+    for o, d in order:
+        used_ids.add(int(o))
+        used_ids.add(int(d))
+    for flds in info['fields']:
+        for tri in flds:
+            for v in tri:
+                used_ids.add(int(v))
+    for o, d in existing_links or ():
+        used_ids.add(int(o))
+        used_ids.add(int(d))
     dest_counts = {}
     for (_, d) in order:
         dest_counts[d] = dest_counts.get(d, 0) + 1
@@ -1260,7 +1271,7 @@ def build_bamboo_plan(plan, layers=3, under_field_limit=2000.0,
         [max(0, dest_counts.get(i, 0) - int(portals[i].get('keys', 0)))
          for i in range(len(portals))] or [0])
     graph.length = float(get_path_length(graph, plan.portals_dists))
-    graph.ap_portals = _AP_PER_PORTAL * len(portals)
+    graph.ap_portals = _AP_PER_PORTAL * (len(used_ids) or len(portals))
     graph.ap_links = _AP_PER_LINK * graph.num_links
     graph.ap_fields = _AP_PER_FIELD * graph.num_fields
     graph.ap = graph.ap_portals + graph.ap_links + graph.ap_fields
