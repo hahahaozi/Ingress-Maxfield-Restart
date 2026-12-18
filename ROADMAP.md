@@ -499,8 +499,9 @@ B. **纯规则解析（兜底）**：未实现。当前无密钥时按钮置灰�
    任务快照带 `heartbeat_at/timeout`，前端运行中概况显示活跃心跳（15 秒内活跃）。
 2. 多人步骤支持按探员筛选/选择特工（步骤条下拉，播放与前进后退在筛选序列内运行）。
 3. 生成后默认隐藏未使用 portal（可取消勾选恢复），适配视图按已用 portal 计算。
-4. 多方案输出 `num_solutions: 1–5`：独立 seed 连续生成，结果附 `solutions` 列表、顶层兼容第一套，
-   额外方案文件存 `solutions/solN/`；前端地图上方方案切换条，可分别查看/导出。
+4. 多方案输出 `num_solutions: 1–5`：按实际使用的 portal 集合区分方案，同一集合只保留耗时最短
+   的一套（`_dedupe_solutions`）；竹笋大点群通过候选洗牌产生不同 portal 集合；结果附 `solutions` 列表、
+   顶层兼容最快一套，额外方案文件存 `solutions/solN/`；前端地图上方方案切换条，可分别查看/导出。
 5. 地图右上角「绘制」工具：吸附 portal，点击两点画任意 portal↔portal link，支持撤销/清空/退出。
 6. 地图工具栏文案 `Field / Links / Portals`。
 7. 钥匙与准备表支持按 portal / SBUL / 需要 key / 现有 key / 待准备 key 排序（正倒序/默认）；

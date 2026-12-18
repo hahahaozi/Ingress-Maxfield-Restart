@@ -333,7 +333,7 @@ def _root_candidates(levels, layer, n, x, y, left, seed,
 
 
 def _build_tree(points, x, y, left, levels, dist, verts, depth, outer_set,
-                limit, failures, deadline, state):
+                limit, failures, deadline, state, variant=0, seed=0):
     """Choose centers recursively from the HCF layer DP candidates."""
     if depth <= 1:
         return _Node(verts)
@@ -373,13 +373,15 @@ def _build_tree(points, x, y, left, levels, dist, verts, depth, outer_set,
         failures.add(key)
         return None
     items.sort(key=lambda it: it[0])
-    for _, p in items:
+    order = [p for _, p in items]
+    order = _variant_order(order, variant, seed, key)
+    for p in order:
         child_nodes = []
         ok = True
         for child in ((a, b, p), (b, c, p), (c, a, p)):
             node = _build_tree(points, x, y, left, levels, dist, child,
                                depth - 1, outer_set, limit, failures,
-                               deadline, state)
+                               deadline, state, variant=variant, seed=seed)
             if node is None:
                 ok = False
                 break
@@ -408,6 +410,37 @@ def _balance_score(x, y, a, b, c, px, py):
     s2 = abs((cx - bx) * (py - by) - (cy - by) * (px - bx))
     s3 = abs((ax - cx) * (py - cy) - (ay - cy) * (px - cx))
     return (-min(s1, s2, s3), max(s1, s2, s3))
+
+
+def _variant_order(items, variant, seed, key):
+    """Deterministically shuffle the top candidates for ``variant > 0``.
+
+    Multi-solution tasks need genuinely different portal sets, not just
+    different random seeds feeding an otherwise deterministic heuristic.
+    Keeping the best candidates in the prefix and shuffling only that
+    prefix preserves solution quality while letting each variant pick a
+    different balanced centre (backtracking still tries all of them).
+    """
+    if variant <= 0 or len(items) <= 1:
+        return list(items)
+    mix = (int(seed) * 1000003 + int(variant) * 7919 +
+           sum((i + 1) * ord(ch) for i, ch in enumerate(repr(key))))
+    rng = random.Random(mix)
+    k = min(len(items), 4 + 2 * int(variant))
+    top = list(items[:k])
+    rng.shuffle(top)
+    return top + list(items[k:])
+
+
+def _variant_root_order(candidates, variant, seed):
+    """Rotate the leading root candidates for multi-solution variants."""
+    if variant <= 0 or len(candidates) <= 1:
+        return list(candidates)
+    rng = random.Random(int(seed) * 1000003 + int(variant) * 104729 + 13)
+    k = min(len(candidates), 12)
+    top = list(candidates[:k])
+    rng.shuffle(top)
+    return top + list(candidates[k:])
 
 
 def _coarse_candidate_order(x, y, a, b, c, items):
@@ -483,7 +516,7 @@ def _coarse_portal_reps(x, y, max_reps=160):
 
 
 def _build_tree_heuristic(points, x, y, left, verts, depth, failures,
-                          deadline, state, inside_cache):
+                          deadline, state, inside_cache, variant=0, seed=0):
     """Fast recursive bamboo search without the O(n^3) layer DP.
 
     For large portal sets (hundreds/thousands), the full triple-enumeration
@@ -524,13 +557,15 @@ def _build_tree_heuristic(points, x, y, left, verts, depth, failures,
         failures.add(key)
         return None
     items.sort(key=lambda it: it[0])
-    for p in _coarse_candidate_order(x, y, a, b, c, items):
+    order = _coarse_candidate_order(x, y, a, b, c, items)
+    order = _variant_order(order, variant, seed, key)
+    for p in order:
         child_nodes = []
         ok = True
         for child in ((a, b, p), (b, c, p), (c, a, p)):
             node = _build_tree_heuristic(
                 points, x, y, left, child, depth - 1, failures,
-                deadline, state, inside_cache)
+                deadline, state, inside_cache, variant=variant, seed=seed)
             if node is None:
                 ok = False
                 break
@@ -611,7 +646,8 @@ def _heuristic_root_candidates(left, x, y, n, layer, seed,
 def _plan_bamboo_heuristic(points, x, y, left, dist, layers, forced_tri,
                            limit, sbul, seed, deadline, out_limit,
                            progress=None, existing_dirs=None,
-                           existing_keys=None, existing_out=None):
+                           existing_keys=None, existing_out=None,
+                           variant=0):
     """Large-portal-set bamboo planner (targeted recursive search)."""
     explicit = layers if isinstance(layers, int) else None
     targets = ([explicit] if explicit is not None
@@ -629,7 +665,8 @@ def _plan_bamboo_heuristic(points, x, y, left, dist, layers, forced_tri,
         try:
             root = _build_tree_heuristic(
                 points, x, y, left, tri, target, failures,
-                root_deadline, state, inside_cache)
+                root_deadline, state, inside_cache,
+                variant=variant, seed=seed)
         except TimeoutError:
             return None
         if root is None:
@@ -989,7 +1026,7 @@ def _existing_info(existing_links):
 def _find_plan_for_layer(points, x, y, left, levels, dist, layer, outer_limit,
                          sbul, seed, deadline, state, out_limit,
                          forced_tri=None, existing_dirs=None,
-                         existing_keys=None, existing_out=None):
+                         existing_keys=None, existing_out=None, variant=0):
     if forced_tri is not None:
         candidates = [tuple(forced_tri)]
     else:
@@ -997,6 +1034,7 @@ def _find_plan_for_layer(points, x, y, left, levels, dist, layer, outer_limit,
                                       seed)
     if not candidates:
         return None
+    candidates = _variant_root_order(candidates, variant, seed)
     if existing_keys:
         def _score(tri):
             return sum(
@@ -1012,7 +1050,7 @@ def _find_plan_for_layer(points, x, y, left, levels, dist, layer, outer_limit,
         try:
             root = _build_tree(points, x, y, left, levels, dist, tri,
                                layer, outer_set, outer_limit, failures,
-                               deadline, state)
+                               deadline, state, variant=variant, seed=seed)
         except TimeoutError:
             raise
         if root is None:
@@ -1031,7 +1069,8 @@ def _find_plan_for_layer(points, x, y, left, levels, dist, layer, outer_limit,
 def plan_bamboo(portals_gno, portals, layers, sbul=None,
                 under_field_limit=2000.0, time_limit=120.0,
                 seed=20261214, dist=None, out_limit=_OUTGOING_LIMIT,
-                start_vertices=None, progress=None, existing_links=None):
+                start_vertices=None, progress=None, existing_links=None,
+                variant=0):
     """
     Build a homogeneous (bamboo) field plan of ``layers`` layers.
 
@@ -1101,7 +1140,7 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
                 pts, x, y, left, dist, layers, forced_tri, limit,
                 sbul, seed, deadline, out_limit, progress=progress,
                 existing_dirs=existing_dirs, existing_keys=existing_keys,
-                existing_out=existing_out)
+                existing_out=existing_out, variant=variant)
             if info is not None:
                 return info
             if explicit is not None:
@@ -1164,7 +1203,8 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
                                     out_limit, forced_tri=forced_tri,
                                     existing_dirs=existing_dirs,
                                     existing_keys=existing_keys,
-                                    existing_out=existing_out)
+                                    existing_out=existing_out,
+                                    variant=variant)
         if info is not None:
             return info
     raise BambooError(
@@ -1176,7 +1216,7 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
 
 def build_bamboo_plan(plan, layers=3, under_field_limit=2000.0,
                       time_limit=120.0, seed=20261214, start_vertices=None,
-                      progress=None, existing_links=None):
+                      progress=None, existing_links=None, variant=0):
     """Fill ``plan.graph`` with a bamboo (homogeneous field) plan."""
     portals = plan.portals
     sbul = [bool(p.get('sbul')) for p in portals]
@@ -1188,7 +1228,7 @@ def build_bamboo_plan(plan, layers=3, under_field_limit=2000.0,
         plan.portals_gno, portals, layers, sbul=sbul,
         under_field_limit=under_field_limit, time_limit=time_limit,
         seed=seed, dist=plan.portals_dists, start_vertices=start_vertices,
-        progress=progress, existing_links=existing_links)
+        progress=progress, existing_links=existing_links, variant=variant)
     order = info['order']
     graph = plan.graph
     graph.remove_edges_from(list(graph.edges))

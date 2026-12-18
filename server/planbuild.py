@@ -14,6 +14,8 @@ import math
 import os
 import random
 import re
+import shutil
+import tempfile
 import time
 import traceback
 
@@ -978,6 +980,15 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
             field_sides.add((min(a, b), max(a, b)))
     stats['existing_links'] = len(existing_edges)
     stats['existing_links_reused'] = len(existing_keys & field_sides)
+    used_portal_ids = set()
+    for link in links:
+        used_portal_ids.add(int(link['o']))
+        used_portal_ids.add(int(link['d']))
+    for fld in fields:
+        used_portal_ids.update(int(v) for v in fld['vertices'])
+    for u, v in existing_edges:
+        used_portal_ids.update((int(u), int(v)))
+    stats['used_portals'] = len(used_portal_ids)
     segments = _build_segments(plan, fields, links_ordered,
                                int(params.get('build_segments', 10)))
     stats['build_segments'] = len(segments)
@@ -1678,7 +1689,7 @@ def _portals_text(items):
 
 
 def run(portals_text, params, progress=None, outdir=None,
-        started_at=None, pool=None):
+        started_at=None, pool=None, variant=0):
     """
     Run a complete maxfield plan.
 
@@ -1845,7 +1856,7 @@ def run(portals_text, params, progress=None, outdir=None,
                 time_limit=float(params.get('bamboo_time_limit', 120)),
                 seed=params.get('seed', 20261214),
                 start_vertices=(start_sel['triple'] if start_sel else None),
-                progress=report)
+                progress=report, variant=int(variant))
         except BambooError as exc:
             raise ValueError('无法生成竹笋方案：{0}'.format(exc))
         if layers == 'max':
@@ -2021,15 +2032,76 @@ def run(portals_text, params, progress=None, outdir=None,
     return result
 
 
+def _solution_portal_set(result):
+    """Return the frozenset of portal indices actually used by a solution."""
+    used = set()
+    for link in result.get('links') or ():
+        try:
+            used.add(int(link['o']))
+            used.add(int(link['d']))
+        except (KeyError, TypeError, ValueError):
+            pass
+    for fld in result.get('fields') or ():
+        for vertex in fld.get('vertices') or ():
+            try:
+                used.add(int(vertex))
+            except (TypeError, ValueError):
+                pass
+    for link in result.get('existing_links') or ():
+        try:
+            used.add(int(link['o']))
+            used.add(int(link['d']))
+        except (KeyError, TypeError, ValueError):
+            pass
+    return frozenset(used)
+
+
+def _solution_time_key(result):
+    """Ranking key: shortest construction time first."""
+    stats = result.get('stats') or {}
+    try:
+        build_time = float(stats.get('build_time_s', float('inf')))
+    except (TypeError, ValueError):
+        build_time = float('inf')
+    try:
+        total_walk = float(stats.get('total_walk_m', float('inf')))
+    except (TypeError, ValueError):
+        total_walk = float('inf')
+    try:
+        total_wait = float(stats.get('total_wait_s', 0.0))
+    except (TypeError, ValueError):
+        total_wait = 0.0
+    try:
+        neg_ap = -float(stats.get('ap', 0.0))
+    except (TypeError, ValueError):
+        neg_ap = 0.0
+    return (build_time, total_walk, total_wait, neg_ap)
+
+
+def _dedupe_solutions(candidates):
+    """Group by used-portal set; keep the shortest-time plan per set."""
+    best = {}
+    for result in candidates:
+        portal_set = _solution_portal_set(result)
+        old = best.get(portal_set)
+        if old is None or \
+                _solution_time_key(result) < _solution_time_key(old):
+            best[portal_set] = result
+    out = list(best.values())
+    out.sort(key=_solution_time_key)
+    return out
+
+
 def run_multi(portals_text, params, progress=None, outdir=None,
               started_at=None, pool=None):
-    """Run ``num_solutions`` independent plans for the same request.
+    """Run up to ``num_solutions`` plans using different portal sets.
 
-    The first plan is returned at the top level (backwards compatible) and
-    every plan (including the first) is also stored in ``solutions``.  Each
-    variant uses a different deterministic seed so random search modes and
-    bamboo candidate ordering can produce genuinely different layouts.
-    Additional solutions' output files live under ``solutions/solN/``.
+    Solutions are grouped by the set of portals they actually use.  When
+    several candidates share the same portal set, only the plan with the
+    shortest construction time (``stats.build_time_s``) is kept.  The
+    fastest selected plan is returned at the top level and all selected
+    plans are also stored in ``solutions``; additional output files live
+    under ``solutions/solN/``.
     """
     params = dict(params or {})
     try:
@@ -2051,43 +2123,119 @@ def run_multi(portals_text, params, progress=None, outdir=None,
     base_seed = int(params.get('seed', 20261214) or 20261214)
     started = started_at or datetime.datetime.now().astimezone() \
         .isoformat(timespec='seconds')
-    solutions = []
-    for k in range(count):
-        sub = dict(params)
-        sub['num_solutions'] = 1
-        seed = base_seed + k * 7919
-        sub['seed'] = seed
-        random.seed(seed)
-        np.random.seed(seed % (2 ** 32))
-        sol_out = outdir
-        if outdir is not None and k > 0:
-            sol_out = os.path.join(outdir, 'solutions',
-                                   'sol{0}'.format(k + 1))
-            os.makedirs(sol_out, exist_ok=True)
+    attempts = []          # list of (result, staging_dir or None)
+    seen_sets = set()
+    extra_warnings = []
+    last_error = None
+    consecutive_dupes = 0
+    max_attempts = min(10, max(count, count * 2))
+    temp_root = None
+    if outdir is not None:
+        os.makedirs(outdir, exist_ok=True)
+        temp_root = tempfile.mkdtemp(prefix='.multi-', dir=outdir)
 
-        def _sub_progress(frac, msg, k=k):
+    attempt = 0
+    try:
+        while attempt < max_attempts and len(seen_sets) < count:
+            sub = dict(params)
+            sub['num_solutions'] = 1
+            seed = base_seed + attempt * 7919
+            sub['seed'] = seed
+            random.seed(seed)
+            np.random.seed(seed % (2 ** 32))
+            sol_out = None
+            if temp_root is not None:
+                sol_out = os.path.join(
+                    temp_root, 'attempt{0}'.format(attempt + 1))
+                os.makedirs(sol_out, exist_ok=True)
+
+            def _sub_progress(frac, msg, attempt=attempt):
+                try:
+                    f = max(0.0, min(1.0, float(frac)))
+                except (TypeError, ValueError):
+                    f = 0.0
+                report((attempt + f) / float(max_attempts),
+                       '方案 {0} · {1}'.format(attempt + 1, msg))
+
             try:
-                f = max(0.0, min(1.0, float(frac)))
-            except (TypeError, ValueError):
-                f = 0.0
-            report((k + f) / count,
-                   '方案 {0}/{1} · {2}'.format(k + 1, count, msg))
+                result = run(portals_text, sub, progress=_sub_progress,
+                             outdir=sol_out, started_at=started, pool=pool,
+                             variant=attempt)
+            except Exception as err:  # noqa: BLE001 - one bad variant is ok
+                last_error = err
+                extra_warnings.append(
+                    '方案 {0} 生成失败：{1}'.format(attempt + 1, err))
+                attempt += 1
+                continue
 
-        result = run(portals_text, sub, progress=_sub_progress,
-                     outdir=sol_out, started_at=started, pool=pool)
-        result['solution_index'] = k + 1
-        result['solution_count'] = count
-        solutions.append(result)
+            pset = _solution_portal_set(result)
+            if pset in seen_sets:
+                consecutive_dupes += 1
+            else:
+                seen_sets.add(pset)
+                consecutive_dupes = 0
+            attempts.append((result, sol_out))
+            attempt += 1
 
-    # Shallow copies so ``primary`` can carry the ``solutions`` list without
-    # the first solution pointing back at the whole response (JSON cycle).
-    solutions = [dict(sol) for sol in solutions]
-    primary = solutions[0]
+            # A used-portal set that already contains every input portal
+            # cannot be varied further without dropping a portal, so stop
+            # instead of running identical seeds.
+            try:
+                n_portals = len(result.get('portals') or ())
+            except TypeError:
+                n_portals = 0
+            if n_portals and len(pset) >= n_portals:
+                break
+            if consecutive_dupes >= 3:
+                break
+
+        if not attempts:
+            if last_error is not None:
+                raise last_error
+            raise ValueError('无法生成任何方案')
+
+        selected = _dedupe_solutions([r for r, _ in attempts])[:count]
+
+        if temp_root is not None:
+            stage_by_id = {id(r): st for r, st in attempts}
+            for idx, result in enumerate(selected):
+                stage = stage_by_id.get(id(result))
+                if not stage or not os.path.isdir(stage):
+                    continue
+                if idx == 0:
+                    for name in os.listdir(stage):
+                        src = os.path.join(stage, name)
+                        dst = os.path.join(outdir, name)
+                        if os.path.isdir(dst):
+                            shutil.rmtree(dst, ignore_errors=True)
+                        elif os.path.exists(dst):
+                            os.remove(dst)
+                        shutil.move(src, dst)
+                else:
+                    dst = os.path.join(outdir, 'solutions',
+                                       'sol{0}'.format(idx + 1))
+                    if os.path.isdir(dst):
+                        shutil.rmtree(dst, ignore_errors=True)
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    shutil.move(stage, dst)
+    finally:
+        if temp_root is not None:
+            shutil.rmtree(temp_root, ignore_errors=True)
+
+    selected = [dict(sol) for sol in selected]
+    for idx, sol in enumerate(selected):
+        sol['solution_index'] = idx + 1
+        sol['solution_count'] = len(selected)
+    primary = selected[0]
     primary['params'] = dict(params)
     primary['params']['num_solutions'] = count
     parent = dict(primary)
-    parent['solutions'] = solutions
-    parent['warnings'] = list(primary.get('warnings') or []) + [
-        '已生成 {0} 套方案，可在右上方「方案」切换查看。'.format(count)
-    ]
+    parent['solutions'] = selected
+    parent['warnings'] = list(primary.get('warnings') or []) + \
+        extra_warnings + [
+            '已生成 {0} 套方案（按使用的 portal 集合去重，同一批 portal '
+            '仅保留用时最短的一套；请求 {1} 套）。可在右上方「方案」切换查看。'
+            .format(len(selected), count)
+        ]
+    report(1.0, '方案生成完成')
     return parent

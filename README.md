@@ -347,8 +347,10 @@ SBUL 总数；`key_preparation.txt / .csv` 增加 `SBUL` 列，页面「钥匙�
   运行中概况页显示「活跃心跳」（最近 15 秒内为活跃，超过后提示仍在计算或等待），防止用户
   误以为死机而手动中断，也避免主程序误杀长任务。
 - 参数 `num_solutions: 1–5`（前端「方案数量」）由 `planbuild.run_multi()` 用不同确定性
-  seed 连续生成多套方案；结果顶层保留第一套并附带 `solutions` 列表，每套可独立查看，
-  额外方案输出文件保存在 `solutions/solN/`，前端地图上方出现「方案 1/2/…」切换条。
+  seed 与候选洗牌生成多套方案；结果按「实际使用的 portal 集合」区分方案，同一批 portal
+  只保留 `stats.build_time_s` 最短的一套（`_dedupe_solutions`），不同方案使用不同的 portal。
+  结果顶层保留最快一套并附带 `solutions` 列表，每套可独立查看，额外方案输出文件保存在
+  `solutions/solN/`，前端地图上方出现「方案 1/2/…」切换条；`stats.used_portals` 记录实际使用数。
 - 多人步骤支持按探员筛选（步骤条「全部探员/探员 N」下拉），播放/上一步/下一步在筛选后的
   步骤序列内运行，并保留全局步骤说明。
 - 地图右上「隐藏未使用 portal」默认开启：结果加载后仅显示参与 link/field 的 portal，

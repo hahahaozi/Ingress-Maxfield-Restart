@@ -1280,7 +1280,7 @@ class LinearAssignmentTest(unittest.TestCase):
         self.assertAlmostEqual(ass[1]['depart'], 150.0, places=2)
 
 class MultiSolutionTest(unittest.TestCase):
-    """多方案输出：num_solutions 生成独立结果，并在顶层兼容返回第一套。"""
+    """多方案输出：按使用的 portal 集合区分方案，同一集合只保留最短耗时。"""
 
     PORTALS = (
         'A; 25.0330,121.5654\n'
@@ -1290,22 +1290,44 @@ class MultiSolutionTest(unittest.TestCase):
         'E; 25.0600,121.5700\n'
         'F; 25.0200,121.5500')
 
-    def test_run_multi_returns_solutions_and_subfolder_files(self):
+    def test_run_multi_returns_distinct_portal_sets_and_subfolder_files(self):
         from server.planbuild import run_multi
         tmp = tempfile.mkdtemp(prefix='maxfield-multi-')
         self.addCleanup(shutil.rmtree, tmp, True)
-        result = run_multi(self.PORTALS, {
-            'mode': 'maximize', 'num_field_iterations': 5,
-            'num_cpus': 1, 'num_solutions': 2,
+        with open(EXAMPLE, encoding='utf-8') as fh:
+            portals = fh.read()
+        result = run_multi(portals, {
+            'mode': 'bamboo', 'layers': 3, 'bamboo_time_limit': 20,
+            'num_cpus': 1, 'num_solutions': 3,
         }, outdir=tmp)
-        self.assertEqual(len(result['solutions']), 2)
-        self.assertEqual(result['stats']['ap'],
-                         result['solutions'][0]['stats']['ap'])
-        self.assertEqual(result['solution_count'], 2)
+        solutions = result['solutions']
+        self.assertEqual(len(solutions), 3)
+        self.assertEqual(result['solution_count'], 3)
+        self.assertEqual(result['solution_index'], 1)
         self.assertTrue(any('方案' in w for w in result['warnings']))
-        seeds = {s['meta']['params']['seed'] for s in result['solutions']}
-        self.assertEqual(len(seeds), 2)
+        from server.planbuild import _solution_portal_set, _solution_time_key
+        sets = [_solution_portal_set(s) for s in solutions]
+        self.assertEqual(len(set(sets)), 3)
+        times = [_solution_time_key(s)[0] for s in solutions]
+        self.assertEqual(times, sorted(times))
         self.assertTrue(os.path.isdir(os.path.join(tmp, 'solutions', 'sol2')))
+        self.assertTrue(os.path.isdir(os.path.join(tmp, 'solutions', 'sol3')))
+
+    def test_dedupe_keeps_shortest_time_per_portal_set(self):
+        from server.planbuild import _dedupe_solutions
+        def sol(used, t):
+            return {
+                'links': [{'o': used[0], 'd': used[1]}],
+                'fields': [], 'existing_links': [],
+                'stats': {'build_time_s': t, 'ap': 1},
+            }
+        a = sol((0, 1), 30.0)
+        b = sol((1, 0), 12.0)
+        c = sol((0, 2), 20.0)
+        out = _dedupe_solutions([a, b, c])
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out[0]['stats']['build_time_s'], 12.0)
+        self.assertEqual(out[1]['stats']['build_time_s'], 20.0)
 
     def test_api_rejects_bad_num_solutions(self):
         from fastapi.testclient import TestClient
