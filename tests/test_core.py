@@ -1341,3 +1341,20 @@ class MultiSolutionTest(unittest.TestCase):
                 'portals': self.PORTALS, 'params': {'num_solutions': 9}})
         self.assertEqual(res.status_code, 400, res.text)
         self.assertIn('num_solutions', res.text)
+
+    def test_no_time_limit_disables_bamboo_solver_budget(self):
+        from server.planbuild import run
+        captured = {}
+
+        def fake_build(plan, **kw):
+            captured.update(kw)
+            raise RuntimeError('stop-after-capture')
+
+        with mock.patch('server.planbuild.build_bamboo_plan', fake_build):
+            with self.assertRaises(RuntimeError):
+                run(self.PORTALS, {
+                    'mode': 'bamboo', 'layers': 3,
+                    'bamboo_time_limit': 120, 'no_time_limit': True,
+                    'output_csv': False, 'images': False, 'step_plots': False,
+                })
+        self.assertEqual(captured.get('time_limit'), 0.0)

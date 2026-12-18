@@ -1850,10 +1850,17 @@ def run(portals_text, params, progress=None, outdir=None,
                 under_limit = None
         report(0.08, 'building bamboo (homogeneous fields)')
         t_bam = time.time()
+        # 勾选「无时间上限」时，不只是外层 JobManager 不杀任务，竹笋几何
+        # 求解器的内部预算也要一并解除，否则 551 Po / 7 层仍会在 120s 处
+        # 报「未在 120.0 秒内找到方案」。
+        if bool(params.get('no_time_limit')):
+            bamboo_time_limit = 0.0
+        else:
+            bamboo_time_limit = float(params.get('bamboo_time_limit', 120))
         try:
             info = build_bamboo_plan(
                 plan, layers=layers, under_field_limit=under_limit,
-                time_limit=float(params.get('bamboo_time_limit', 120)),
+                time_limit=bamboo_time_limit,
                 seed=params.get('seed', 20261214),
                 start_vertices=(start_sel['triple'] if start_sel else None),
                 progress=report, variant=int(variant))
