@@ -44,7 +44,7 @@ from .maxfield.maxfield import (PortalParseError, __version__,
 from .planbuild import (_merge_zones, _parse_existing_links,
                         _parse_start_vertices, _parse_zones)
 
-SERVER_VERSION = '1.7.17'
+SERVER_VERSION = '1.7.18'
 
 MAX_PORTALS_TEXT = 200_000
 
@@ -399,12 +399,16 @@ def create_app(project_root=None):
         }
 
     @app.post('/api/import')
-    async def import_csv(file: UploadFile = File(...)):
+    async def import_csv(
+        file: UploadFile = File(...),
+        min_portals: int = Query(3, ge=1, le=5000),
+    ):
         raw = await file.read(csvimport.MAX_CSV_BYTES + 1)
         if len(raw) > csvimport.MAX_CSV_BYTES:
             raise HTTPException(413, '文件过大（最大 2 MB）')
         try:
-            return csvimport.parse_portal_csv(raw, filename=file.filename or '')
+            return csvimport.parse_portal_csv(
+                raw, filename=file.filename or '', min_portals=min_portals)
         except ValueError as err:
             raise HTTPException(422, str(err))
 
@@ -479,6 +483,13 @@ def create_app(project_root=None):
         if job is None:
             raise HTTPException(404, '任务不存在')
         return job
+
+    @app.get('/api/jobs/{job_id}/request')
+    def get_job_request(job_id: str):
+        payload = manager.request_payload(job_id)
+        if payload is None:
+            raise HTTPException(404, '任务不存在')
+        return payload
 
     @app.post('/api/jobs/{job_id}/cancel')
     def cancel_job(job_id: str):

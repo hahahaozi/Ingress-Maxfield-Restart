@@ -197,6 +197,23 @@ class CsvImportTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             csvimport.parse_portal_csv(raw, 'f.csv')
 
+    def test_single_portal_allowed_with_min_portals_for_replace(self):
+        raw = 'name,lat,lon\nA,38.0315,-78.4773\n'
+        with self.assertRaises(ValueError):
+            csvimport.parse_portal_csv(raw, 'one.csv')
+        result = csvimport.parse_portal_csv(raw, 'one.csv', min_portals=1)
+        self.assertEqual(result['count'], 1)
+        self.assertIn('A; 38.0315,-78.4773', result['portals_text'])
+
+    def test_portal_text_lines_are_accepted_for_replace(self):
+        result = csvimport.parse_portal_csv(
+            'New Test Portal; 38.0315,-78.4773; 2; SBUL', 'replace.txt',
+            min_portals=1)
+        self.assertEqual(result['count'], 1)
+        self.assertEqual(result['names'], ['New Test Portal'])
+        self.assertIn('New Test Portal; 38.0315,-78.4773; 2; SBUL',
+                      result['portals_text'])
+
 
 class PlanBuildTest(unittest.TestCase):
 
@@ -1358,3 +1375,32 @@ class MultiSolutionTest(unittest.TestCase):
                     'output_csv': False, 'images': False, 'step_plots': False,
                 })
         self.assertEqual(captured.get('time_limit'), 0.0)
+
+    def test_job_request_payload_for_reuse(self):
+        import tempfile
+        from pathlib import Path
+        from server.jobs import JobManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            jobdir = Path(tmp) / 'jobs' / '20260101-000000-abcdef'
+            jobdir.mkdir(parents=True)
+            (jobdir / 'status.json').write_text(json.dumps({
+                'id': jobdir.name, 'state': 'done', 'progress': 1.0,
+                'message': 'done', 'created_at': 1.0, 'finished_at': 2.0,
+                'stats': {}, 'warnings': [],
+            }), encoding='utf-8')
+            request = {
+                'portals': 'A; 38.03,-78.47\nB; 38.04,-78.46\nC; 38.05,-78.45',
+                'params': {'mode': 'bamboo', 'layers': 4, 'num_agents': 2},
+                'num_portals': 3, 'started_at': 1.0,
+            }
+            (jobdir / 'request.json').write_text(
+                json.dumps(request), encoding='utf-8')
+            manager = JobManager(ROOT, data_dir=tmp)
+            try:
+                payload = manager.request_payload(jobdir.name)
+                self.assertEqual(payload['portals'], request['portals'])
+                self.assertEqual(payload['params']['num_agents'], 2)
+                self.assertIsNone(manager.request_payload('20260101-000000-000000'))
+            finally:
+                manager.executor.shutdown(wait=False)

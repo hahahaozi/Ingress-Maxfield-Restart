@@ -240,6 +240,9 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
           <button type="button" id="sel-undo" class="ghost" title="撤销上一次选区操作（Ctrl+Z）">撤销</button>
           <button type="button" id="sel-share" class="ghost" title="把选区编码进网址 #sel=，可复制分享/刷新恢复">分享链接</button>
         </div>
+        <div class="sel-actions">
+          <button type="button" id="sel-replace" class="ghost span2" title="把当前圈选的 Po 替换成新的 Po 列表（可粘贴或上传文件）">替换选中 Po…</button>
+        </div>
         <div class="sel-hint" id="sel-hint">画形状圈选 portal 后点「加入分区」，会写入左侧「区域软约束」；一个 Po 只属于一个分区，加入新分区会自动从其他分区移出。</div>
       </div>
       <div id="step-bar" class="step-bar" hidden>
@@ -382,6 +385,51 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
   </div>
 </div>
 
-<script src="/static/app.js?v=72"></script>
+<div id="reuse-modal" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="reuse-title">
+    <div class="modal-head">
+      <h2 id="reuse-title">引用历史任务</h2>
+      <button type="button" id="reuse-close" class="icon-btn" title="关闭">✕</button>
+    </div>
+    <p id="reuse-info" class="muted small"></p>
+    <p class="muted small">会载入该任务的 portal 列表、全部参数和已有 link。可以只改探员数量把它拆成多人任务，或载入后在地图上圈选要替换部分地区 Po。</p>
+    <div class="field">
+      <label for="reuse-agents">探员数量（可改，用于拆分多人）</label>
+      <input type="number" id="reuse-agents" min="1" max="40" step="1" value="1">
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="reuse-draft" class="ghost">载入草稿</button>
+      <button type="button" id="reuse-select" class="ghost">载入并框选替换 Po</button>
+      <span class="spacer"></span>
+      <button type="button" id="reuse-cancel" class="ghost">取消</button>
+      <button type="button" id="reuse-run" class="primary">载入并重新计算</button>
+    </div>
+  </div>
+</div>
+
+<div id="replace-modal" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="replace-title">
+    <div class="modal-head">
+      <h2 id="replace-title">替换选中 Po</h2>
+      <button type="button" id="replace-close" class="icon-btn" title="关闭">✕</button>
+    </div>
+    <p id="replace-info" class="muted small"></p>
+    <div class="field">
+      <label for="replace-text">替换为以下 Po（每行一个；支持「名称; 经纬度; keys; SBUL; MK」、CSV 或 Intel URL 列表）</label>
+      <textarea id="replace-text" rows="6" placeholder="新Po名字; 38.03,-78.47; 2; SBUL"></textarea>
+    </div>
+    <div class="field">
+      <label for="replace-file">或上传文件（CSV/TXT）</label>
+      <input type="file" id="replace-file" accept=".csv,.txt,.tsv">
+    </div>
+    <div class="modal-actions">
+      <span class="spacer"></span>
+      <button type="button" id="replace-cancel" class="ghost">取消</button>
+      <button type="button" id="replace-go" class="primary">替换选中 Po</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/app.js?v=73"></script>
 </body>
 </html>

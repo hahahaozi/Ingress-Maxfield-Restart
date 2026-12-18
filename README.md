@@ -199,10 +199,11 @@ docker run -d -p 8000:8000 -v maxfield-data:/app/data ingress-maxfield
 | GET | `/api/health` | 存活探针 |
 | GET | `/api/config` | 默认参数、上下限、under-field 预设、版本 |
 | GET | `/api/version` | 服务端 / 算法版本 |
-| POST | `/api/import` | 上传 CSV（multipart，字段 `file`）→ `{portals_text, count, warnings, names}` |
+| POST | `/api/import` | 上传 CSV（multipart，字段 `file`；`?min_portals=1` 用于替换 1 个 Po）→ `{portals_text, count, warnings, names}` |
 | POST | `/api/plan` | 创建任务：`{"portals": "...", "params": {...}}` → `{"job_id": "..."}` |
 | GET | `/api/jobs?limit=50` | 最近任务 |
 | GET | `/api/jobs/{id}?log=1` | 任务状态 + 日志 |
+| GET | `/api/jobs/{id}/request` | 任务提交时的门户原始文本与参数（供前端「引用」继续修改） |
 | POST | `/api/jobs/{id}/cancel` | 取消排队/运行中的任务 |
 | DELETE | `/api/jobs/{id}` | 删除已结束任务 |
 | GET | `/api/jobs/{id}/result` | 计划 JSON |
@@ -365,6 +366,13 @@ SBUL 总数；`key_preparation.txt / .csv` 增加 `SBUL` 列，页面「钥匙�
 - 工具栏文案改为 `Field / Links / Portals`；「钥匙与准备」支持按 portal / SBUL / 需要 key /
   现有 key / 待准备 key 排序与正倒序切换；「现有」列可直接输入 key 数量并保存在本机浏览器，
   「待准备」实时重算（MoreKeys 行仍固定为 0）。
+
+**引用历史任务（v1.7.18）**：「最近任务」每条右侧新增「引用」按钮，读取该任务的
+`request.json`（portal 列表、全部参数与已绘制的已有 link）到表单，可只修改参数重新计算
+（例如把探员数量改大拆成多人任务，或改生成模式/竹笋层数）；也可选择「载入并框选替换 Po」，
+用地图选区工具圈选要更换的 portal（可配合矩形/多边形/圆形选区），再点选区面板的
+「替换选中 Po…」粘贴或上传新 Po 列表替换这些点，其余 Po 与参数保持不变。替换后索引变化会清空
+已绘制的已有 link并提示重画。
 
 API：`params.mode` ∈ `maximize` / `single` / `dual` / `triple` / `bamboo`；
 `bamboo` 必选 `params.layers`（3–7 的整数或 `"max"`），可选 `params.bamboo_time_limit`

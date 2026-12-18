@@ -271,7 +271,33 @@ def _format_portal(name, lat, lon, keys, sbul, more_keys=False):
     return line
 
 
-def parse_portal_csv(source, filename=''):
+def _portal_import_result(portals, warnings, min_portals):
+    """Shared validation/result builder for CSV and portal-text imports."""
+    if len(portals) > MAX_CSV_PORTALS:
+        raise ValueError('CSV 里的 portal 超过 {0} 个上限'.format(MAX_CSV_PORTALS))
+    if min_portals < 1:
+        min_portals = 1
+    if len(portals) < min_portals:
+        if min_portals == 3:
+            raise ValueError(
+                'CSV 里只解析出 {0} 个唯一 portal，至少需要 3 个才能规划'.format(
+                    len(portals)))
+        raise ValueError(
+            'CSV 里只解析出 {0} 个唯一 portal，至少需要 {1} 个'.format(
+                len(portals), min_portals))
+    canonical = '\n'.join(
+        _format_portal(p['name'], p['lat'], p['lon'], p['keys'], p['sbul'],
+                       p.get('more_keys', False))
+        for p in portals)
+    return {
+        'portals_text': canonical,
+        'count': len(portals),
+        'warnings': warnings,
+        'names': [p['name'] for p in portals[:5]],
+    }
+
+
+def parse_portal_csv(source, filename='', min_portals=3):
     """Convert a CSV export into portal text.
 
     Parameters
@@ -296,6 +322,22 @@ def parse_portal_csv(source, filename=''):
         raise ValueError('文件太大（最大 {0} MB）'.format(MAX_CSV_BYTES // (1024 * 1024)))
     if not text.strip():
         raise ValueError('文件是空的')
+
+    # Portal text is also accepted here: canonical lines
+    # ``Name; lat,lon; keys; SBUL`` (used by the replacement dialog),
+    # Intel URL lists and ``pll=`` lines.  A real CSV never contains ';'
+    # or 'pll='/'intel.ingress' tokens in a form the line parser accepts,
+    # so a failed line-parse simply falls through to the CSV importer.
+    low = text.lower()
+    if (';' in text) or ('pll=' in low) or ('intel.ingress' in low):
+        try:
+            direct_portals, direct_warnings = parse_portal_text(
+                text, filename or 'CSV 导入')
+        except PortalParseError:
+            direct_portals = None
+        if direct_portals is not None:
+            return _portal_import_result(
+                direct_portals, direct_warnings, min_portals)
 
     delimiter = _sniff_delimiter(text)
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
@@ -434,20 +476,4 @@ def parse_portal_csv(source, filename=''):
             getattr(exc, 'lineno', '?'), exc)) from exc
 
     warnings.extend(parse_warnings)
-    if len(portals) > MAX_CSV_PORTALS:
-        raise ValueError('CSV 里的 portal 超过 {0} 个上限'.format(MAX_CSV_PORTALS))
-    if len(portals) < 3:
-        raise ValueError(
-            'CSV 里只解析出 {0} 个唯一 portal，至少需要 3 个才能规划'.format(
-                len(portals)))
-
-    canonical = '\n'.join(
-        _format_portal(p['name'], p['lat'], p['lon'], p['keys'], p['sbul'],
-                       p.get('more_keys', False))
-        for p in portals)
-    return {
-        'portals_text': canonical,
-        'count': len(portals),
-        'warnings': warnings,
-        'names': [p['name'] for p in portals[:5]],
-    }
+    return _portal_import_result(portals, warnings, min_portals)

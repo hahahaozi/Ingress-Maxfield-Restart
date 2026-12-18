@@ -166,6 +166,10 @@
         if (m) { keys = Number(m[1]); return; }
         m = col.match(/^keys(\d+)$/i);
         if (m) { keys = Number(m[1]); return; }
+        if (/^\d+$/.test(col) && (name !== null || lat !== null)) {
+          keys = Number(col);
+          return;
+        }
         if (/^sbul$/i.test(col)) { sbul = true; return; }
         if (/^(mk|more_keys|morekeys)$/i.test(col)) { more_keys = true; return; }
         if (name === null) name = col;
@@ -184,6 +188,7 @@
       portals.push({
         i: portals.length, lat, lon, keys, sbul, more_keys,
         name: name || `portal[${portals.length}]`,
+        sourceLine: idx,
       });
     });
     return { portals, warnings };
@@ -2159,6 +2164,8 @@
     wireDraw();
     wireGifDialog();
     wireSettings();
+    wireReuseDialogs();
+    wireReplaceDialog();
     applyTheme(themePref());
     setInterval(() => { if (themePref() === 'auto') applyTheme('auto'); }, 60000);
     restoreForm();
@@ -2365,6 +2372,8 @@
       if (el) el.addEventListener('click', () => applySelection(
         id === 'sel-keep' ? 'keep' : (id === 'sel-exclude' ? 'exclude' : 'invert')));
     });
+    const replaceBtn = $('#sel-replace');
+    if (replaceBtn) replaceBtn.addEventListener('click', () => openReplaceModal());
     sync();
   }
 
@@ -3056,6 +3065,277 @@
     map.setData(parsed.portals, null);
     if (map.onDrawChange) map.onDrawChange();
     saveForm();
+  }
+
+  // ------------------------------------------------------------------ history reuse / replace
+  let reusePayload = null;
+  let replaceSelection = null;
+
+  function applyRequestParams(params) {
+    const fieldId = { zones_text: 'zones', zones_blocked_text: 'zones-blocked',
+      start_vertices: 'start-vertices' };
+    const numericFields = new Set(['num_agents', 'num_field_iterations', 'num_cpus',
+      'max_route_solutions', 'max_route_runtime', 'under_field_limit', 'walk_pace',
+      'num_solutions']);
+    const checkboxFields = new Set(['output_csv', 'images', 'step_plots', 'path_first',
+      'no_time_limit']);
+    Object.entries(params || {}).forEach(([key, value]) => {
+      if (key === 'existing_links' || key === 'bamboo_time_limit' || key === 'build_segments') return;
+      const id = fieldId[key] || key;
+      const el = $('#' + id);
+      if (!el) return;
+      if (checkboxFields.has(key)) { el.checked = !!value; return; }
+      if (key === 'layers') {
+        const v = (value === 'max' || value === 'auto' || value === 'maximum')
+          ? 'max' : String(Number(value) || 3);
+        if (Array.from(el.options).some((o) => o.value === v)) el.value = v;
+        return;
+      }
+      if (key === 'mode' || key === 'agent_strategy') {
+        const v = String(value || '');
+        if (Array.from(el.options).some((o) => o.value === v)) el.value = v;
+        return;
+      }
+      if (numericFields.has(key)) {
+        const n = Number(value);
+        if (isFinite(n)) el.value = n;
+        return;
+      }
+      el.value = value == null ? '' : String(value);
+    });
+    syncPresetFromLimit($('#under_field_limit').value);
+    syncModeInputs();
+  }
+
+  async function applyReferencePayload(payload, opts) {
+    const req = payload || {};
+    const portalsText = req.portals || '';
+    const parsed = parsePortals(portalsText);
+    if (!parsed.portals.length) {
+      showError('该历史任务没有可复用的 portal 数据');
+      return false;
+    }
+    stopPolling();
+    state.job = null;
+    state.jobId = null;
+    localStorage.removeItem('maxfield.lastJob');
+    setRunning(false);
+    hideError();
+    $('#portals').value = portalsText;
+    applyRequestParams(req.params || {});
+    state.portals = parsed.portals;
+    updatePortalCount(parsed.warnings);
+    updateEmptyHint();
+    resetTaskView(parsed.portals);
+    const clearSel = $('#sel-clear');
+    if (clearSel) clearSel.click();
+    if (map.selMode && !(opts && opts.select)) {
+      const selBtn = $('#sel-toggle');
+      if (selBtn) selBtn.click();
+    }
+    const n = parsed.portals.length;
+    const rawLinks = (req.params && Array.isArray(req.params.existing_links))
+      ? req.params.existing_links : [];
+    map.drawEdges = rawLinks.filter((pair) => Array.isArray(pair) && pair.length === 2
+        && Number.isInteger(pair[0]) && Number.isInteger(pair[1])
+        && pair[0] >= 0 && pair[1] >= 0 && pair[0] < n && pair[1] < n
+        && pair[0] !== pair[1])
+      .map((pair) => [pair[0], pair[1]]);
+    map.dirty = true;
+    if (map.onDrawChange) map.onDrawChange();
+    saveForm();
+    if (opts && opts.select) {
+      const selBtn = $('#sel-toggle');
+      if (selBtn && !map.selMode) selBtn.click();
+      showNotice(`已载入历史任务 ${req.job_id || ''}。请在地图上圈选要替换的 Po，再点「替换选中 Po」。`);
+    } else if (opts && opts.run) {
+      await submitPlan();
+    } else {
+      showNotice(`已引用历史任务 ${req.job_id || ''}：${parsed.portals.length} 个 Po，参数已载入，可修改后重新计算。`);
+    }
+    return true;
+  }
+
+  async function openReuseDialog(jobId) {
+    const modal = $('#reuse-modal');
+    if (!modal) return;
+    let payload;
+    try {
+      payload = await api('/api/jobs/' + encodeURIComponent(jobId) + '/request');
+    } catch (err) {
+      showError('读取历史任务失败：' + (err.message === 'HTTP 404'
+        ? '该任务没有保存的请求数据' : err.message));
+      return;
+    }
+    reusePayload = payload;
+    const req = payload || {};
+    const params = req.params || {};
+    const info = $('#reuse-info');
+    if (info) {
+      const n = parsePortals(req.portals || '').portals.length || req.num_portals || 0;
+      info.textContent = `任务 ${jobId}：${modeLabel(params.mode || 'maximize')} ｜ PO ${n} 个`
+        + ` ｜ 探员 ${params.num_agents || 1} 人 ｜ 方案 ${params.num_solutions || 1}`;
+    }
+    const agents = $('#reuse-agents');
+    if (agents) agents.value = Math.max(1, Math.min(40, Number(params.num_agents) || 1));
+    modal.hidden = false;
+    if (agents) agents.focus();
+  }
+
+  function closeReuseDialog() {
+    const modal = $('#reuse-modal');
+    if (modal) modal.hidden = true;
+    reusePayload = null;
+  }
+
+  async function reuseApply(opts) {
+    if (!reusePayload) return;
+    const agentsEl = $('#reuse-agents');
+    if (agentsEl) {
+      const n = Number(agentsEl.value);
+      if (!Number.isInteger(n) || n < 1 || n > 40) {
+        showError('探员数量需为 1–40 的整数');
+        return;
+      }
+      reusePayload.params = Object.assign({}, reusePayload.params || {}, { num_agents: n });
+    }
+    const payload = reusePayload;
+    closeReuseDialog();
+    await applyReferencePayload(payload, opts);
+  }
+
+  function wireReuseDialogs() {
+    const modal = $('#reuse-modal');
+    if (!modal) return;
+    ['#reuse-close', '#reuse-cancel'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.addEventListener('click', closeReuseDialog);
+    });
+    modal.addEventListener('click', (ev) => { if (ev.target === modal) closeReuseDialog(); });
+    const draft = $('#reuse-draft');
+    if (draft) draft.addEventListener('click', () => reuseApply({}));
+    const select = $('#reuse-select');
+    if (select) select.addEventListener('click', () => reuseApply({ select: true }));
+    const run = $('#reuse-run');
+    if (run) run.addEventListener('click', () => reuseApply({ run: true }));
+  }
+
+  function openReplaceModal() {
+    const modal = $('#replace-modal');
+    if (!modal) return;
+    const selected = Array.from(map.selected || []).sort((a, b) => a - b);
+    if (!selected.length) {
+      showError('请先用「分区」工具圈选要替换的 Po，再点「替换选中 Po」');
+      return;
+    }
+    replaceSelection = new Set(selected);
+    const names = selected.map((i) => {
+      const p = (map.portals || []).find((item) => item.i === i);
+      return (p && p.name) || ('#' + i);
+    });
+    const info = $('#replace-info');
+    if (info) {
+      info.textContent = `将替换已选 ${selected.length} 个 Po：${names.slice(0, 8).join('、')}`
+        + (names.length > 8 ? ' 等' : '');
+    }
+    $('#replace-text').value = '';
+    $('#replace-file').value = '';
+    modal.hidden = false;
+    $('#replace-text').focus();
+  }
+
+  async function replaceSelectedPortals() {
+    if (!replaceSelection || !replaceSelection.size) {
+      showError('没有选中要替换的 Po');
+      return;
+    }
+    const text = ($('#replace-text').value || '').trim();
+    if (!text) {
+      showError('请粘贴或上传要替换成的 Po 列表');
+      return;
+    }
+    let data;
+    try {
+      const fd = new FormData();
+      fd.append('file', new Blob([text], { type: 'text/plain;charset=utf-8' }), 'replace.txt');
+      const res = await fetch('/api/import?min_portals=1', { method: 'POST', body: fd });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.detail || ('HTTP ' + res.status));
+      data = body;
+    } catch (err) {
+      showError('替换 Po 解析失败：' + err.message);
+      return;
+    }
+    const replacementLines = String(data.portals_text || '')
+      .split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    if (!replacementLines.length) {
+      showError('没有解析出可替换的 Po');
+      return;
+    }
+    const currentText = $('#portals').value || '';
+    const parsed = parsePortals(currentText);
+    const removeLines = new Set();
+    parsed.portals.forEach((p) => {
+      if (replaceSelection.has(p.i)) removeLines.add(p.sourceLine);
+    });
+    const lines = currentText.split(/\r?\n/);
+    const kept = lines.filter((_, idx) => !removeLines.has(idx));
+    while (kept.length && !kept[kept.length - 1].trim()) kept.pop();
+    const merged = kept.join('\n');
+    const combined = (merged ? merged + '\n' : '') + replacementLines.join('\n');
+    const hadDraw = (map.drawEdges || []).length;
+    const replacedCount = replaceSelection.size;
+    const parsedNow = parsePortals(combined);
+    $('#portals').value = combined;
+    state.portals = parsedNow.portals;
+    updatePortalCount(parsedNow.warnings);
+    updateEmptyHint();
+    map.clearDraw(true);
+    map.setData(parsedNow.portals, null);
+    if (map.onDrawChange) map.onDrawChange();
+    saveForm();
+    const modal = $('#replace-modal');
+    if (modal) modal.hidden = true;
+    replaceSelection = null;
+    const clearSel = $('#sel-clear');
+    if (clearSel) clearSel.click();
+    showNotice(`已替换 ${replacedCount} 个 Po 为 ${data.count} 个新 Po，当前共 `
+      + `${parsedNow.portals.length} 个。`
+      + (hadDraw ? '原有绘制 link 已清空（下标已变化），请按需重画。' : '')
+      + '修改后可点「开始计算」。');
+  }
+
+  function wireReplaceDialog() {
+    const modal = $('#replace-modal');
+    if (!modal) return;
+    const close = () => { modal.hidden = true; replaceSelection = null; };
+    ['#replace-close', '#replace-cancel'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.addEventListener('click', close);
+    });
+    modal.addEventListener('click', (ev) => { if (ev.target === modal) close(); });
+    const fileInput = $('#replace-file');
+    if (fileInput) {
+      fileInput.addEventListener('change', async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        try {
+          const fd = new FormData();
+          fd.append('file', file);
+          const res = await fetch('/api/import?min_portals=1', { method: 'POST', body: fd });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(body.detail || ('HTTP ' + res.status));
+          $('#replace-text').value = body.portals_text || '';
+          showNotice(`已读取替换文件，共 ${body.count} 个 Po（可再编辑后替换）`);
+        } catch (err) {
+          showError('读取替换文件失败：' + err.message);
+        } finally {
+          fileInput.value = '';
+        }
+      });
+    }
+    const go = $('#replace-go');
+    if (go) go.addEventListener('click', replaceSelectedPortals);
   }
 
   // ------------------------------------------------------------------ CSV import
@@ -4144,6 +4424,7 @@
       return `<li data-job="${esc(job.id)}" data-state="${esc(st)}">
         <div class="meta"><span>${esc(label)} · ${esc(job.id)}</span>
           <span class="meta-right"><span>${esc(fmtTime(job.created_at))}</span>
+            <button type="button" class="job-ref" data-ref="${esc(job.id)}" title="引用此任务的 Po 和参数继续修改（拆分多人 / 替换部分 Po）">引用</button>
             <button type="button" class="job-trash" data-del="${esc(job.id)}" title="删除任务">🗑</button>
           </span>
         </div>
@@ -4152,6 +4433,13 @@
     }).join('');
     $$('#history li[data-job]').forEach((li) => {
       li.addEventListener('click', () => loadJob(li.dataset.job));
+      const ref = li.querySelector('.job-ref');
+      if (ref) {
+        ref.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          openReuseDialog(ref.getAttribute('data-ref'));
+        });
+      }
       const del = li.querySelector('.job-trash');
       if (del) {
         del.addEventListener('click', async (ev) => {

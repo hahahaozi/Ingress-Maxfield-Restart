@@ -573,6 +573,20 @@ class JobManager:
             return None
         return job.snapshot(include_log=include_log)
 
+    def request_payload(self, job_id):
+        """Return the submitted request (portals text + params) for reuse."""
+        job = self.get_job(job_id)
+        if job is None:
+            return None
+        req = job.request or {}
+        return {
+            'job_id': job_id,
+            'portals': req.get('portals', ''),
+            'params': req.get('params') or {},
+            'num_portals': req.get('num_portals'),
+            'started_at': req.get('started_at'),
+        }
+
     def list(self, limit=50):
         jobs = sorted(self.jobs.values(),
                       key=lambda job: job.created_at, reverse=True)
