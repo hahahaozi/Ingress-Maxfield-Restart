@@ -31,7 +31,19 @@ manager uses this mode to keep worker processes warm between jobs.
 import json
 import os
 import sys
+import threading
+import time
 import traceback
+
+
+_OUT_LOCK = threading.Lock()
+
+
+def _emit(line):
+    """Write one protocol line (thread-safe: heartbeat vs progress)."""
+    with _OUT_LOCK:
+        sys.stdout.write(line + '\n')
+        sys.stdout.flush()
 
 
 def _write_json_atomic(path, data):
@@ -57,11 +69,24 @@ def run_job(jobdir, pool=None):
             frac = max(0.0, min(1.0, float(frac)))
         except (TypeError, ValueError):
             frac = 0.0
-        print('@@P {0:.4f} {1}'.format(frac, msg), flush=True)
+        _emit('@@P {0:.4f} {1}'.format(frac, msg))
+
+    stop_heartbeat = threading.Event()
+
+    def _heartbeat():
+        # Large plans can spend minutes inside one solver call without
+        # emitting progress; a periodic heartbeat keeps the job visibly
+        # alive and records activity for the manager/UI.
+        while not stop_heartbeat.wait(3.0):
+            _emit('@@H {0:.3f}'.format(time.time()))
+
+    beat_thread = threading.Thread(
+        target=_heartbeat, name='maxfield-heartbeat', daemon=True)
+    beat_thread.start()
 
     status = {'ok': False, 'error': 'unknown error'}
     try:
-        result = planbuild.run(
+        result = planbuild.run_multi(
             request['portals'],
             request.get('params', {}),
             progress=progress,
@@ -83,6 +108,9 @@ def run_job(jobdir, pool=None):
             'traceback': traceback.format_exc()[-6000:],
             'warnings': [],
         }
+    finally:
+        stop_heartbeat.set()
+        beat_thread.join(timeout=1.0)
     _write_json_atomic(os.path.join(jobdir, 'worker_status.json'), status)
     return bool(status['ok'])
 

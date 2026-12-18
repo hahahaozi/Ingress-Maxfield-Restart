@@ -1441,3 +1441,58 @@ textarea#zones-blocked:focus {
 [data-theme="light"] .est-reco { color: #1d2232; }
 [data-theme="light"] .agent-pick button.active { color: #4c1d95; border-color: #7c5cff; background: rgba(124, 92, 255, .18); font-weight: 600; }
 [data-theme="light"] .map-toolbar button.active { color: #5b3df5; }
+
+/* 多方案切换条 */
+.solution-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+.solution-bar[hidden] { display: none; }
+.solution-bar .sol-title { color: var(--muted); font-size: 12px; margin-right: 4px; }
+.sol-btn {
+  border: 1px solid var(--line2);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.sol-btn:hover { border-color: var(--accent); color: var(--text); }
+.sol-btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--text); font-weight: 600; }
+
+/* 钥匙表排序与可编辑现有 key */
+.key-sort {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.key-sort label { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+.key-sort select { padding: 4px 8px; font-size: 12px; }
+.key-have-input {
+  width: 64px;
+  min-width: 52px;
+  padding: 3px 6px;
+  border: 1px solid var(--line2);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  text-align: center;
+}
+.key-have-input:focus { outline: none; border-color: var(--accent); }
+
+/* 绘制模式光标与步骤探员选择 */
+.map-canvas.drawing { cursor: crosshair; }
+#step-agent { padding: 5px 8px; font-size: 12px; }
+[data-theme="light"] .sol-btn { color: #475569; }
+[data-theme="light"] .sol-btn.active { color: #4c1d95; border-color: #7c5cff; background: rgba(124, 92, 255, .14); }

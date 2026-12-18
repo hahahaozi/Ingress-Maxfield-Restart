@@ -103,6 +103,9 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
         <label>探员数量
           <input type="number" id="num_agents" value="1" min="1" max="40" step="1">
         </label>
+        <label>方案数量<span class="tip" tabindex="0" aria-label="方案数量说明">!<span class="tip-body">同一任务一次生成多少套方案供挑选，范围 1–5（默认 1）。每套方案使用不同随机种子，完成后可在结果区上方切换查看。</span></span>
+          <input type="number" id="num_solutions" value="1" min="1" max="5" step="1">
+        </label>
         <label>多人分工<span class="tip" tabindex="0" aria-label="多人分工说明">!<span class="tip-body">同时行动（默认）：先保留所选模式生成的最优 link/field 方案（AP 不丢），再按所有 link 依赖把任务分给多名探员同时施工，求最短总工期；依赖未满足时会显式等待并显示等待时间。<br><br>按路线分段（旧）：把线性路线切成连续段，每个探员负责一段；轮流协作（旧）：队伍同路线一人一步。<br><br>仅在探员数量大于 1 时生效；单探员会按最短可行顺序施工。</span></span>
           <select id="agent_strategy">
             <option value="simultaneous" selected>同时行动（最短工期）</option>
@@ -145,6 +148,8 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
           <label class="check path-first"><input type="checkbox" id="path_first" checked><span>路径优先<span class="check-hint">（少走回头路，AP 次之）</span></span></label>
           <label class="check"><input type="checkbox" id="images"> 生成 PNG 地图</label>
           <label class="check"><input type="checkbox" id="step_plots"> 生成分帧图（较慢）</label>
+          <label class="check"><input type="checkbox" id="no_time_limit"> 无时间上限<span class="check-hint">（大型任务）</span></label>
+          <label class="check"><input type="checkbox" id="hide_unused" checked> 隐藏未使用 portal</label>
         </div>
       </fieldset>
 
@@ -190,14 +195,24 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
           <option value="1">OSM 德国</option>
           <option value="2">OpenTopoMap</option>
           <option value="3">Esri 街道</option>
-        </select>        <button type="button" data-map="toggle-fields" class="active">面</button>
-        <button type="button" data-map="toggle-links" class="active">link</button>
-        <button type="button" data-map="toggle-portals" class="active">portal</button>
+        </select>        <button type="button" data-map="toggle-fields" class="active">Field</button>
+        <button type="button" data-map="toggle-links" class="active">Links</button>
+        <button type="button" data-map="toggle-portals" class="active">Portals</button>
         <button type="button" data-map="toggle-layers" title="按 field 嵌套层数着色；点击地图任意位置显示该处层数">层数</button>
         <span class="sep"></span>
         <button type="button" id="step-toggle" title="按施工步骤逐步播放（←/→ 切换，空格播放）">步骤</button>
         <button type="button" id="gif-btn" title="任务完成后可按施工步骤生成 GIF 分帧图，可选帧数/尺寸/速度" disabled>GIF</button>
-                        <button type="button" id="sel-toggle" title="分区：用矩形/多边形/圆形在地图上圈选 portal，加入左侧「区域软约束」的分区">分区</button>
+        <button type="button" id="draw-toggle" title="绘制：点击两个 portal 画一条自定 link（鼠标自动吸附到 portal）">绘制</button>
+        <button type="button" id="sel-toggle" title="分区：用矩形/多边形/圆形在地图上圈选 portal，加入左侧「区域软约束」的分区">分区</button>
+      </div>
+      <div id="draw-panel" class="sel-panel" hidden>
+        <div class="sel-head">绘制 <button type="button" id="draw-close" class="sel-x" title="关闭">×</button></div>
+        <div class="sel-count" id="draw-count">已绘制 0 条</div>
+        <div class="sel-names" id="draw-names">点击地图上的 portal 开始，再点另一个 portal 完成一条 link；只支持 portal ↔ portal，鼠标会自动吸附。</div>
+        <div class="sel-actions">
+          <button type="button" id="draw-undo" class="ghost">撤销上一条</button>
+          <button type="button" id="draw-clear" class="ghost">清空绘制</button>
+        </div>
       </div>
       <div id="sel-panel" class="sel-panel" hidden>
         <div class="sel-head">分区 <button type="button" id="sel-close" class="sel-x" title="关闭">×</button></div>
@@ -232,6 +247,9 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
         <button type="button" data-step="play" id="step-play" title="播放/暂停">▶</button>
         <button type="button" data-step="next" title="下一步">▶|</button>
         <span id="step-label" class="step-label">0 / 0</span>
+        <select id="step-agent" title="按探员筛选步骤">
+          <option value="all">全部探员</option>
+        </select>
         <select id="step-speed" title="播放速度">
           <option value="800">慢</option>
           <option value="400" selected>正常</option>
@@ -247,6 +265,8 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
     </div>
 
     <div id="map-empty" class="map-empty">在左侧粘贴 portal 列表，然后点击「开始计算」</div>
+
+    <div id="solution-bar" class="solution-bar" hidden></div>
 
     <div class="tabs" role="tablist">
       <button type="button" data-tab="stats" class="active">概况</button>
@@ -362,6 +382,6 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
   </div>
 </div>
 
-<script src="/static/app.js?v=65"></script>
+<script src="/static/app.js?v=66"></script>
 </body>
 </html>

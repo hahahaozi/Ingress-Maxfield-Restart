@@ -43,7 +43,7 @@ from .maxfield.maxfield import (PortalParseError, __version__,
                                 parse_portal_text)
 from .planbuild import (_merge_zones, _parse_start_vertices, _parse_zones)
 
-SERVER_VERSION = '1.7.10'
+SERVER_VERSION = '1.7.11'
 
 MAX_PORTALS_TEXT = 200_000
 
@@ -64,6 +64,8 @@ DEFAULT_PARAMS = {
     'path_first': True,
     'agent_strategy': 'simultaneous',
     'walk_pace': 15.0,
+    'num_solutions': 1,
+    'no_time_limit': False,
     'zones_text': '',
     'zones_blocked_text': '',
     'start_vertices': '',
@@ -79,6 +81,7 @@ PARAM_LIMITS = {
     'under_field_limit': (0.0, 100_000.0, 'float'),
     'walk_pace': (5.0, 60.0, 'float'),
     'bamboo_time_limit': (0.0, 1_000_000_000.0, 'float'),
+    'num_solutions': (1, 5, 'int'),
 }
 
 # Generation modes. "maximize" is the classical random-search planner;
@@ -215,6 +218,8 @@ def _validate_request(body):
         'path_first': _bool_param(params, 'path_first'),
         'agent_strategy': _agent_strategy_param(params),
         'walk_pace': _float_param(params, 'walk_pace'),
+        'num_solutions': _int_param(params, 'num_solutions'),
+        'no_time_limit': _bool_param(params, 'no_time_limit'),
         'zones_text': zones_text,
         'zones_blocked_text': zones_blocked_text,
         'start_vertices': start_vertices,
@@ -289,6 +294,10 @@ def _assistant_params(params):
         clean['agent_strategy'] = _agent_strategy_param(params)
     if 'walk_pace' in params:
         clean['walk_pace'] = _float_param(params, 'walk_pace')
+    if 'num_solutions' in params:
+        clean['num_solutions'] = _int_param(params, 'num_solutions')
+    if 'no_time_limit' in params:
+        clean['no_time_limit'] = _bool_param(params, 'no_time_limit')
     if 'path_first' in params:
         clean['path_first'] = _bool_param(params, 'path_first')
     if 'zones_text' in params:

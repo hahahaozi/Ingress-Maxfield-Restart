@@ -1925,3 +1925,75 @@ def run(portals_text, params, progress=None, outdir=None,
             result['warnings'].append(
                 'Unable to write output files: {0}'.format(err))
     return result
+
+
+def run_multi(portals_text, params, progress=None, outdir=None,
+              started_at=None, pool=None):
+    """Run ``num_solutions`` independent plans for the same request.
+
+    The first plan is returned at the top level (backwards compatible) and
+    every plan (including the first) is also stored in ``solutions``.  Each
+    variant uses a different deterministic seed so random search modes and
+    bamboo candidate ordering can produce genuinely different layouts.
+    Additional solutions' output files live under ``solutions/solN/``.
+    """
+    params = dict(params or {})
+    try:
+        count = int(params.get('num_solutions', 1) or 1)
+    except (TypeError, ValueError):
+        count = 1
+    count = max(1, min(5, count))
+    if count <= 1:
+        return run(portals_text, params, progress=progress, outdir=outdir,
+                   started_at=started_at, pool=pool)
+
+    def report(frac, msg):
+        if progress is not None:
+            try:
+                progress(frac, msg)
+            except Exception:
+                pass
+
+    base_seed = int(params.get('seed', 20261214) or 20261214)
+    started = started_at or datetime.datetime.now().astimezone() \
+        .isoformat(timespec='seconds')
+    solutions = []
+    for k in range(count):
+        sub = dict(params)
+        sub['num_solutions'] = 1
+        seed = base_seed + k * 7919
+        sub['seed'] = seed
+        random.seed(seed)
+        np.random.seed(seed % (2 ** 32))
+        sol_out = outdir
+        if outdir is not None and k > 0:
+            sol_out = os.path.join(outdir, 'solutions',
+                                   'sol{0}'.format(k + 1))
+            os.makedirs(sol_out, exist_ok=True)
+
+        def _sub_progress(frac, msg, k=k):
+            try:
+                f = max(0.0, min(1.0, float(frac)))
+            except (TypeError, ValueError):
+                f = 0.0
+            report((k + f) / count,
+                   '方案 {0}/{1} · {2}'.format(k + 1, count, msg))
+
+        result = run(portals_text, sub, progress=_sub_progress,
+                     outdir=sol_out, started_at=started, pool=pool)
+        result['solution_index'] = k + 1
+        result['solution_count'] = count
+        solutions.append(result)
+
+    # Shallow copies so ``primary`` can carry the ``solutions`` list without
+    # the first solution pointing back at the whole response (JSON cycle).
+    solutions = [dict(sol) for sol in solutions]
+    primary = solutions[0]
+    primary['params'] = dict(params)
+    primary['params']['num_solutions'] = count
+    parent = dict(primary)
+    parent['solutions'] = solutions
+    parent['warnings'] = list(primary.get('warnings') or []) + [
+        '已生成 {0} 套方案，可在右上方「方案」切换查看。'.format(count)
+    ]
+    return parent

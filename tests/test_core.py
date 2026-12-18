@@ -1191,3 +1191,40 @@ class LinearAssignmentTest(unittest.TestCase):
         self.assertAlmostEqual(ass[1]['walk_m'], 100.0, places=2)
         self.assertAlmostEqual(ass[1]['arrive'], 120.0, places=2)
         self.assertAlmostEqual(ass[1]['depart'], 150.0, places=2)
+
+class MultiSolutionTest(unittest.TestCase):
+    """多方案输出：num_solutions 生成独立结果，并在顶层兼容返回第一套。"""
+
+    PORTALS = (
+        'A; 25.0330,121.5654\n'
+        'B; 25.0478,121.5319\n'
+        'C; 25.0330,121.5049\n'
+        'D; 24.9936,121.5200\n'
+        'E; 25.0600,121.5700\n'
+        'F; 25.0200,121.5500')
+
+    def test_run_multi_returns_solutions_and_subfolder_files(self):
+        from server.planbuild import run_multi
+        tmp = tempfile.mkdtemp(prefix='maxfield-multi-')
+        self.addCleanup(shutil.rmtree, tmp, True)
+        result = run_multi(self.PORTALS, {
+            'mode': 'maximize', 'num_field_iterations': 5,
+            'num_cpus': 1, 'num_solutions': 2,
+        }, outdir=tmp)
+        self.assertEqual(len(result['solutions']), 2)
+        self.assertEqual(result['stats']['ap'],
+                         result['solutions'][0]['stats']['ap'])
+        self.assertEqual(result['solution_count'], 2)
+        self.assertTrue(any('方案' in w for w in result['warnings']))
+        seeds = {s['meta']['params']['seed'] for s in result['solutions']}
+        self.assertEqual(len(seeds), 2)
+        self.assertTrue(os.path.isdir(os.path.join(tmp, 'solutions', 'sol2')))
+
+    def test_api_rejects_bad_num_solutions(self):
+        from fastapi.testclient import TestClient
+        from server.app import create_app
+        with TestClient(create_app(ROOT)) as client:
+            res = client.post('/api/plan', json={
+                'portals': self.PORTALS, 'params': {'num_solutions': 9}})
+        self.assertEqual(res.status_code, 400, res.text)
+        self.assertIn('num_solutions', res.text)

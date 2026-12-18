@@ -43,6 +43,7 @@ ALLOWED_PARAMS = (
     'max_route_solutions', 'max_route_runtime', 'under_field_limit',
     'output_csv', 'images', 'step_plots', 'zones_text', 'zones_blocked_text',
     'start_vertices', 'agent_strategy', 'walk_pace', 'path_first',
+    'num_solutions', 'no_time_limit',
 )
 
 MODES = ('maximize', 'single', 'dual', 'triple', 'bamboo')
@@ -94,6 +95,10 @@ Rules:
     "round_robin" (legacy: the team walks together and takes turns).
   walk_pace: number 5..60 (minutes per 1 km walking; default 15, typical
     Ingress walking pace is 15-20 min/km).
+  num_solutions: integer 1..5 (number of alternative plans to generate
+    for the same request; default 1).
+  no_time_limit: boolean (allow unlimited runtime for large jobs; default
+    false). Only when the user asks for unlimited/no time limit.
   path_first: boolean (prefer fewer backtracks, AP second).
       of the area the user is covering — a residential compound gate, a
     campus gate, a park entrance, a mall entrance, a bridge, etc.
@@ -362,7 +367,8 @@ def _clean_params(raw):
         if key not in raw:
             continue
         value = raw[key]
-        if key in ('output_csv', 'images', 'step_plots', 'path_first'):
+        if key in ('output_csv', 'images', 'step_plots', 'path_first',
+                   'no_time_limit'):
             if isinstance(value, bool):
                 clean[key] = value
             else:
@@ -393,7 +399,7 @@ def _clean_params(raw):
                     '参数 agent_strategy 应为 simultaneous、route 或 round_robin')
             clean[key] = value
         elif key in ('num_agents', 'num_field_iterations', 'num_cpus',
-                     'max_route_solutions'):
+                     'max_route_solutions', 'num_solutions'):
             if isinstance(value, bool) or not isinstance(value, int):
                 raise InvalidParams('参数 {0} 应为整数'.format(key))
             lo, hi = {
@@ -401,6 +407,7 @@ def _clean_params(raw):
                 'num_field_iterations': (1, 100000),
                 'num_cpus': (1, 32),
                 'max_route_solutions': (1, 100000),
+                'num_solutions': (1, 5),
             }[key]
             if not lo <= value <= hi:
                 raise InvalidParams('参数 {0} 需在 {1} 到 {2} 之间'.format(key, lo, hi))

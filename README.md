@@ -340,6 +340,25 @@ SBUL 总数；`key_preparation.txt / .csv` 增加 `SBUL` 列，页面「钥匙�
 竹笋求解期间会持续回报进度（DP 逐层 / 大点群快速几何搜索），若任务超过 20 秒没有新进度，
 「预计剩余时间」不再继续增长，改为提示「进度超过 20 秒未更新，等待计算进程…」（v1.7.8）。
 
+**运行保障、多方案与界面工具（v1.7.11）**：
+
+- 参数 `no_time_limit: true`（前端「无时间上限」）为大型任务关闭 JobManager 的强制超时；
+  worker 每 3 秒向主进程发送 `@@H <epoch>` 心跳，任务快照返回 `heartbeat_at` 与 `timeout`，
+  运行中概况页显示「活跃心跳」（最近 15 秒内为活跃，超过后提示仍在计算或等待），防止用户
+  误以为死机而手动中断，也避免主程序误杀长任务。
+- 参数 `num_solutions: 1–5`（前端「方案数量」）由 `planbuild.run_multi()` 用不同确定性
+  seed 连续生成多套方案；结果顶层保留第一套并附带 `solutions` 列表，每套可独立查看，
+  额外方案输出文件保存在 `solutions/solN/`，前端地图上方出现「方案 1/2/…」切换条。
+- 多人步骤支持按探员筛选（步骤条「全部探员/探员 N」下拉），播放/上一步/下一步在筛选后的
+  步骤序列内运行，并保留全局步骤说明。
+- 地图右上「隐藏未使用 portal」默认开启：结果加载后仅显示参与 link/field 的 portal，
+  适配视图也按已用 portal 计算；可随时在左侧取消勾选恢复全部。
+- 地图工具栏新增「绘制」：点击两个 portal 即画一条自定 link（自动吸附，仅 portal↔portal），
+  支持撤销/清空/退出，绘制管线在结果之上单独显示，不影响计算结果。
+- 工具栏文案改为 `Field / Links / Portals`；「钥匙与准备」支持按 portal / SBUL / 需要 key /
+  现有 key / 待准备 key 排序与正倒序切换；「现有」列可直接输入 key 数量并保存在本机浏览器，
+  「待准备」实时重算（MoreKeys 行仍固定为 0）。
+
 API：`params.mode` ∈ `maximize` / `single` / `dual` / `triple` / `bamboo`；
 `bamboo` 必选 `params.layers`（3–7 的整数或 `"max"`），可选 `params.bamboo_time_limit`
 （秒，默认 120；0 或负数表示不设时间上限）。

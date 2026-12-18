@@ -83,6 +83,8 @@ class Job:
         self.proc = None
         self.cancel_requested = False
         self.kill_reason = None
+        self.heartbeat_at = None
+        self.timeout = 0.0
         self.lock = threading.Lock()
 
     def snapshot(self, include_log=False):
@@ -99,6 +101,8 @@ class Job:
             'stats': self.stats,
             'warnings': list(self.warnings),
             'error': self.error,
+            'heartbeat_at': self.heartbeat_at,
+            'timeout': self.timeout,
         }
         if include_log:
             data['log'] = list(self.log)
@@ -201,6 +205,8 @@ class JobManager:
             job.warnings = status.get('warnings') or []
             job.created_at = status.get('created_at', job.created_at)
             job.finished_at = status.get('finished_at')
+            job.heartbeat_at = status.get('heartbeat_at')
+            job.timeout = float(status.get('timeout') or 0.0)
             # 重启后恢复日志（deque 是内存态，log.txt 才是持久化副本）
             log_path = jobdir / 'log.txt'
             if log_path.exists():
@@ -255,6 +261,8 @@ class JobManager:
             jobdir.mkdir(parents=True)
             _write_json_atomic(jobdir / 'request.json', request)
             job = Job(job_id, jobdir, request)
+            job_params = request.get('params') or {}
+            job.timeout = 0.0 if job_params.get('no_time_limit') else self.timeout
             self.jobs[job_id] = job
         self._persist(job)
         self.executor.submit(self._run, job)
@@ -353,9 +361,9 @@ class JobManager:
                          format(err), message='failed')
             return
         timeout_timer = None
-        if self.timeout > 0:
+        if job.timeout > 0:
             timeout_timer = threading.Timer(
-                self.timeout, self._kill, args=(job, 'timeout'))
+                job.timeout, self._kill, args=(job, 'timeout'))
             timeout_timer.daemon = True
             timeout_timer.start()
         finished = False
@@ -374,7 +382,14 @@ class JobManager:
                     except ValueError:
                         frac = job.progress
                     msg = parts[1] if len(parts) > 1 else ''
-                    self._update(job, progress=frac, message=msg)
+                    self._update(job, progress=frac, message=msg,
+                                 heartbeat_at=time.time())
+                elif line.startswith('@@H '):
+                    try:
+                        beat = float(line[4:].strip())
+                    except ValueError:
+                        beat = time.time()
+                    self._update(job, heartbeat_at=beat)
                 elif line == '@@DONE':
                     finished = True
                     break
@@ -395,7 +410,7 @@ class JobManager:
         if job.kill_reason == 'timeout':
             self._update(job, state='failed', finished_at=_now(),
                          error='job exceeded the time limit ({0:.0f} s)'.
-                         format(self.timeout), message='timeout')
+                         format(job.timeout), message='timeout')
             return
         if not finished:
             self._update(job, state='failed', finished_at=_now(),
@@ -446,9 +461,9 @@ class JobManager:
             return
         job.proc = proc
         timeout_timer = None
-        if self.timeout > 0:
+        if job.timeout > 0:
             timeout_timer = threading.Timer(
-                self.timeout, self._kill, args=(job, 'timeout'))
+                job.timeout, self._kill, args=(job, 'timeout'))
             timeout_timer.daemon = True
             timeout_timer.start()
         try:
@@ -463,7 +478,14 @@ class JobManager:
                     except ValueError:
                         frac = job.progress
                     msg = parts[1] if len(parts) > 1 else ''
-                    self._update(job, progress=frac, message=msg)
+                    self._update(job, progress=frac, message=msg,
+                                 heartbeat_at=time.time())
+                elif line.startswith('@@H '):
+                    try:
+                        beat = float(line[4:].strip())
+                    except ValueError:
+                        beat = time.time()
+                    self._update(job, heartbeat_at=beat)
                 else:
                     self._append_log(job, line)
         finally:
@@ -479,7 +501,7 @@ class JobManager:
         if job.kill_reason == 'timeout':
             self._update(job, state='failed', finished_at=_now(),
                          error='job exceeded the time limit ({0:.0f} s)'.
-                         format(self.timeout),
+                         format(job.timeout),
                          message='timeout')
             return
         status = None

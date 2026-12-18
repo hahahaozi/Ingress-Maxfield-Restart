@@ -110,6 +110,10 @@
     pollTimer: null,
     eta: { jobId: null, frac: -1, changedAt: 0, stalled: false },
     activeAgent: 0,
+    solutions: null,
+    solutionIndex: 0,
+    keyHave: {},
+    keySort: { key: 'default', dir: 1 },
     routeOn: false,
     itineraryOn: false,
     itin: {
@@ -439,6 +443,18 @@
       this.selected = new Set();
       this.onSelection = null;
       this.onVertexPick = null;
+      // 绘制工具：自定义 link（仅 portal↔portal，自动吸附）
+      this.drawMode = false;
+      this.drawEdges = [];       // [[portalIndexA, portalIndexB], ...]
+      this.drawPending = null;   // 第一段点击的 portal 下标
+      this.drawSnap = null;      // 当前鼠标吸附到的 portal
+      this.onDrawChange = null;
+      this.hideUnused = true;
+      try {
+        const hu = localStorage.getItem('maxfield.hideUnused');
+        if (hu != null) this.hideUnused = hu !== '0';
+      } catch (e) { /* ignore */ }
+      this._usedSet = new Set();
       this.tileCache = new Map();
       this.tileProvider = 0;
       this.tileFailures = 0;
@@ -453,7 +469,7 @@
       this.hover = null;
       this.drag = null;
       this.moved = false;
-      this.step = { on: false, i: 0, timer: null };
+      this.step = { on: false, i: 0, timer: null, agent: 'all' };
 
       this.resize();
       if (window.ResizeObserver) {
@@ -482,6 +498,25 @@
       const c = this.canvas;
       c.addEventListener('pointerdown', (ev) => {
         if (ev.button !== 0) return;
+        if (this.drawMode) {
+          ev.preventDefault();
+          const p = this.portalAt(ev.offsetX, ev.offsetY, true, 22);
+          if (!p) {
+            this.drawPending = null;
+            this.dirty = true;
+            return;
+          }
+          if (this.drawPending == null) {
+            this.drawPending = p.i;
+          } else if (this.drawPending !== p.i) {
+            this.drawEdges.push([this.drawPending, p.i]);
+            this.drawPending = null;
+          }
+          this.drawSnap = p;
+          if (this.onDrawChange) this.onDrawChange();
+          this.dirty = true;
+          return;
+        }
         if (this.layers.layers && this.result) {
           const w = this.unproject(ev.offsetX, ev.offsetY);
           this.layerProbe = { x: w.x, y: w.y, depth: this.countFieldDepthAt(w.x, w.y) };
@@ -538,6 +573,11 @@
         c.classList.add('dragging');
       });
       c.addEventListener('pointermove', (ev) => {
+        if (this.drawMode) {
+          this.drawSnap = this.portalAt(ev.offsetX, ev.offsetY, true, 22);
+          this.dirty = true;
+          return;
+        }
         if (this.itinDrag) {
           this.itinPointerMove(ev.offsetX, ev.offsetY);
           return;
@@ -559,6 +599,7 @@
         }
       });
       const end = (ev) => {
+        if (this.drawMode) return;
         if (this.itinDrag) {
           const index = this.itinPointerUp();
           if (this.onItinWaypointMoved) this.onItinWaypointMoved(index);
@@ -580,6 +621,7 @@
       c.addEventListener('pointercancel', end);
       c.addEventListener('pointerleave', () => {
         this.hideTooltip();
+        if (this.drawMode) { this.drawSnap = null; this.dirty = true; return; }
         if (!this.drag) this.hover = null;
       });
       c.addEventListener('wheel', (ev) => {
@@ -938,17 +980,32 @@
       ];
     }
 
-    portalAt(sx, sy) {
+    /** 结果生成并开启「隐藏未使用 portal」时，判断该 portal 是否可见。 */
+    isPortalHidden(p) {
+      if (!this.hideUnused || !this.result || !this._usedSet.size) return false;
+      return !this._usedSet.has(p.i);
+    }
+
+    portalAt(sx, sy, includeHidden = false, radius = 14) {
       if (!this.portals || !this.portals.length) return null;
       let best = null;
-      let bestD = 14 * 14;
+      let bestD = radius * radius;
       for (const p of this.portals) {
         if (p.x === undefined || p.y === undefined) continue;
+        if (!includeHidden && this.isPortalHidden(p)) continue;
         const [px, py] = this.project(p.x, p.y);
         const d = (px - sx) ** 2 + (py - sy) ** 2;
         if (d < bestD) { bestD = d; best = p; }
       }
       return best;
+    }
+
+    clearDraw(silent) {
+      this.drawEdges = [];
+      this.drawPending = null;
+      this.drawSnap = null;
+      this.dirty = true;
+      if (!silent && this.onDrawChange) this.onDrawChange();
     }
 
     unproject(sx, sy) {
@@ -958,7 +1015,7 @@
       };
     }
 
-    setData(portals, result) {
+    setData(portals, result, keepView) {
       this.result = result || null;
       if (result && result.portals && result.portals.length) {
         const map = (result.meta && result.meta.map) || {};
@@ -970,6 +1027,14 @@
           x: p.x, y: p.y, lat: p.lat, lon: p.lon, name: p.name,
       keys: p.keys, sbul: p.sbul, more_keys: p.more_keys, in_degree: p.in_degree, i: p.i,
         }));
+        this._usedSet = new Set();
+        (result.links || []).forEach((l) => {
+          this._usedSet.add(l.o);
+          this._usedSet.add(l.d);
+        });
+        (result.fields || []).forEach((f) => {
+          (f.vertices || []).forEach((i) => this._usedSet.add(i));
+        });
       } else if (portals && portals.length) {
         let lon = 0;
         let lat = 0;
@@ -985,16 +1050,21 @@
             keys: p.keys, sbul: p.sbul, more_keys: p.more_keys, in_degree: 0, i: p.i,
           };
         });
+        this._usedSet = new Set();
       } else {
         this.portals = [];
         this.result = null;
         this.planeZoom = 18;
+        this._usedSet = new Set();
       }
+      this.drawPending = null;
+      this.drawSnap = null;
       this.step.on = false;
       this.step.i = 0;
+      this.step.agent = 'all';
       this.stopStepPlay();
       this.updateStepUI();
-      this.fit();
+      if (!keepView) this.fit();
       this.updateScale();
     }
 
@@ -1008,7 +1078,10 @@
       }
       let minx = Infinity; let maxx = -Infinity;
       let miny = Infinity; let maxy = -Infinity;
-      this.portals.forEach((p) => {
+      const list = this.hideUnused && this.result && this._usedSet.size
+        ? this.portals.filter((p) => this._usedSet.has(p.i))
+        : this.portals;
+      (list.length ? list : this.portals).forEach((p) => {
         minx = Math.min(minx, p.x); maxx = Math.max(maxx, p.x);
         miny = Math.min(miny, p.y); maxy = Math.max(maxy, p.y);
       });
@@ -1203,7 +1276,9 @@
           this.drawItineraries();
         }
       }
+      this.drawDrawn();
       if (this.layers.portals) this.drawPortals();
+      this.drawDrawOverlay();
       this.drawLayerProbe();
       this.drawSelection();
       this.updateScale();
@@ -1543,9 +1618,39 @@
       return (this.result && this.result.assignments) ? this.result.assignments.length : 0;
     }
 
+    /** 按当前「探员筛选」返回步骤序号列表（元素是 assignments 的全局下标）。 */
+    stepSeq() {
+      const assignments = (this.result && this.result.assignments) || [];
+      if (this.step.agent === 'all' || this.step.agent == null) {
+        return assignments.map((_, i) => i);
+      }
+      const ag = Number(this.step.agent);
+      const seq = [];
+      assignments.forEach((a, i) => { if (Number(a.agent) === ag) seq.push(i); });
+      return seq;
+    }
+
+    stepPos() {
+      const seq = this.stepSeq();
+      const pos = seq.indexOf(this.step.i);
+      return pos >= 0 ? pos : 0;
+    }
+
+    setStepAgent(value) {
+      this.stopStepPlay();
+      this.step.agent = value == null ? 'all' : String(value);
+      const seq = this.stepSeq();
+      if (seq.length && !seq.includes(this.step.i)) this.step.i = seq[0];
+      if (!seq.length) this.step.i = 0;
+      this.updateStepUI();
+      this.dirty = true;
+    }
+
     stepToggle() {
       if (!this.result || !this.stepTotal()) return;
       this.step.on = !this.step.on;
+      const seq = this.stepSeq();
+      if (seq.length && !seq.includes(this.step.i)) this.step.i = seq[0];
       this.step.i = Math.max(0, Math.min(this.step.i, this.stepTotal() - 1));
       if (!this.step.on) this.stopStepPlay();
       this.updateStepUI();
@@ -1562,11 +1667,19 @@
     }
 
     stepNext() {
-      this.stepSet(this.step.i + 1);
+      const seq = this.stepSeq();
+      if (!seq.length) return;
+      const pos = seq.indexOf(this.step.i);
+      if (pos < 0) this.stepSet(seq[0]);
+      else if (pos < seq.length - 1) this.stepSet(seq[pos + 1]);
     }
 
     stepPrev() {
-      this.stepSet(this.step.i - 1);
+      const seq = this.stepSeq();
+      if (!seq.length) return;
+      const pos = seq.indexOf(this.step.i);
+      if (pos < 0) this.stepSet(seq[0]);
+      else if (pos > 0) this.stepSet(seq[pos - 1]);
     }
 
     stepPlayToggle() {
@@ -1581,7 +1694,9 @@
       const btn = document.querySelector('[data-step="play"]');
       if (btn) btn.textContent = '⏸';
       this.step.timer = setInterval(() => {
-        if (this.step.i >= this.stepTotal() - 1) {
+        const seq = this.stepSeq();
+        const pos = seq.indexOf(this.step.i);
+        if (!seq.length || pos >= seq.length - 1) {
           this.stopStepPlay();
           this.updateStepUI();
           return;
@@ -1605,12 +1720,33 @@
       const info = document.getElementById('step-info');
       const label = document.getElementById('step-label');
       const gifBtn = document.getElementById('gif-btn');
+      const agentSel = document.getElementById('step-agent');
       const total = this.stepTotal();
       const active = this.step.on && total > 0;
       if (toggle) toggle.classList.toggle('active', active);
       if (bar) bar.hidden = !active;
       if (info) info.hidden = !active;
-      if (label) label.textContent = active ? `${this.step.i + 1} / ${total}` : `0 / ${total}`;
+      const seq = this.stepSeq();
+      const pos = seq.indexOf(this.step.i);
+      if (agentSel) {
+        const agents = Array.from(new Set(((this.result && this.result.assignments) || [])
+          .map((a) => Number(a.agent)))).sort((a, b) => a - b);
+        const sig = agents.join(',');
+        if (this._stepAgentSig !== sig) {
+          this._stepAgentSig = sig;
+          agentSel.innerHTML = '<option value="all">全部探员</option>'
+            + agents.map((a) => `<option value="${a}">探员 ${a + 1}</option>`).join('');
+        }
+        if (this.step.agent !== 'all' && !agents.includes(Number(this.step.agent))) {
+          this.step.agent = 'all';
+        }
+        agentSel.value = String(this.step.agent);
+      }
+      if (label) {
+        if (!active) label.textContent = `0 / ${total}`;
+        else if (this.step.agent === 'all') label.textContent = `${this.step.i + 1} / ${total}`;
+        else label.textContent = `${pos >= 0 ? pos + 1 : 1} / ${seq.length} · 探员 ${Number(this.step.agent) + 1}`;
+      }
       if (gifBtn) gifBtn.disabled = !(total > 0);
       if (info && active) {
         const ass = (this.result.assignments || [])[this.step.i];
@@ -1618,7 +1754,8 @@
           const a = ass.o; const b = ass.d;
           const link = (this.result.links || []).find((l) => l.order === this.step.i);
           const len = link ? fmtMeters(link.length_m) : '';
-          info.textContent = `步骤 ${this.step.i + 1}/${total} · A${ass.agent + 1}：${a} → ${b}${len ? ' · ' + len : ''}`;
+          info.textContent = `步骤 ${this.step.i + 1}/${total} · A${ass.agent + 1}：${a} → ${b}${len ? ' · ' + len : ''}`
+            + (this.step.agent !== 'all' ? `（该探员第 ${pos >= 0 ? pos + 1 : 1}/${seq.length} 步）` : '');
         }
       }
     }
@@ -1743,6 +1880,7 @@
       ctx.save();
       ctx.font = '10px ui-monospace, Consolas, monospace';
       this.portals.forEach((p) => {
+        if (this.isPortalHidden(p)) return;
         const [sx, sy] = this.project(p.x, p.y);
         if (sx < -40 || sy < -40 || sx > this.w + 40 || sy > this.h + 40) return;
         const hull = outgoing.has(p.i);
@@ -1764,11 +1902,57 @@
           ctx.lineWidth = 1.6;
           ctx.stroke();
         }
-        if (this.portals.length <= 120) {
+        if (this.portals.length <= 120 || this._usedSet.size <= 120) {
           ctx.fillStyle = canvasTheme().portalLabel;
           ctx.fillText(String(p.i), sx + 6, sy - 6);
         }
       });
+      ctx.restore();
+    }
+
+    /** 绘制工具：自定 link 折线（仅 portal↔portal）。 */
+    drawDrawn() {
+      if (!this.drawMode && !this.drawEdges.length) return;
+      const ctx = this.ctx;
+      ctx.save();
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(255, 196, 54, 0.95)';
+      ctx.shadowColor = 'rgba(255, 196, 54, 0.55)';
+      ctx.shadowBlur = 6;
+      this.drawEdges.forEach(([a, b]) => {
+        const pa = this.portals[a];
+        const pb = this.portals[b];
+        if (!pa || !pb) return;
+        const [x1, y1] = this.project(pa.x, pa.y);
+        const [x2, y2] = this.project(pb.x, pb.y);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+
+    /** 绘制工具：起点光圈、吸附光圈（画在最上层，隐藏 portal 也能看见吸附）。 */
+    drawDrawOverlay() {
+      if (!this.drawMode) return;
+      const ctx = this.ctx;
+      ctx.save();
+      const ring = (p, color) => {
+        if (!p) return;
+        const [sx, sy] = this.project(p.x, p.y);
+        ctx.beginPath();
+        ctx.arc(sx, sy, 13, 0, Math.PI * 2);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([5, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      };
+      const pa = this.drawPending != null ? this.portals[this.drawPending] : null;
+      ring(pa, 'rgba(255, 196, 54, 0.95)');
+      ring(this.drawSnap, 'rgba(109, 211, 255, 0.95)');
       ctx.restore();
     }
 
@@ -1796,19 +1980,19 @@
       const layerSwatches = LAYER_COLORS.map((c, i) =>
         `<span class="swatch" style="background:${c}" title="第 ${i + 1} 层${i === LAYER_COLORS.length - 1 ? '及以上' : ''}"></span>`).join('');
       legend.innerHTML = layerMode ? `
-        <div>field 层数（浅 → 深，共 ${LAYER_COLORS.length} 档）</div>
+        <div>Field 层数（浅 → 深，共 ${LAYER_COLORS.length} 档）</div>
         <div class="legend-swatches">${layerSwatches}</div>
         <div style="margin-top:4px;color:var(--muted)">点击地图任意位置显示该处层数</div>
         <div style="margin-top:6px">
           <span class="chip out">粉</span>
-          <span class="chip in">青</span> portal
+          <span class="chip in">青</span> Portals
         </div>
       ` : `
-        ${swatches('field 建造顺序（左早 → 右晚）')}
-        ${swatches('link 建造顺序（左早 → 右晚）')}
+        ${swatches('Field 建造顺序（左早 → 右晚）')}
+        ${swatches('Links 建造顺序（左早 → 右晚）')}
         <div style="margin-top:6px">
           <span class="chip out">粉</span>
-          <span class="chip in">青</span> portal
+          <span class="chip in">青</span> Portals
         </div>
         ${r.under_field_violations ? `<div style="margin-top:6px;color:var(--err)">红虚线 = Field 内超长 link</div>` : ''}
       `;
@@ -1826,6 +2010,7 @@
       let best = null;
       let bestD = 12 * 12;
       this.portals.forEach((p) => {
+        if (this.isPortalHidden(p)) return;
         const [px, py] = this.project(p.x, p.y);
         const d = (px - sx) * (px - sx) + (py - sy) * (py - sy);
         if (d < bestD) { bestD = d; best = p; }
@@ -1959,11 +2144,16 @@
     wireBasemap();
     wireSteps();
     wireSelection();
+    wireDraw();
     wireGifDialog();
     wireSettings();
     applyTheme(themePref());
     setInterval(() => { if (themePref() === 'auto') applyTheme('auto'); }, 60000);
     restoreForm();
+    try {
+      const kh = JSON.parse(localStorage.getItem('maxfield.keyHave') || '{}');
+      state.keyHave = (kh && typeof kh === 'object' && !Array.isArray(kh)) ? kh : {};
+    } catch (e) { state.keyHave = {}; }
     updatePortalCount();
     updateEmptyHint();
     const badge = $('#portal-count');
@@ -2166,6 +2356,77 @@
     sync();
   }
 
+  // 绘制工具（需求 5）：点击两个 portal 画自定 link，只支持 portal↔portal。
+  function wireDraw() {
+    const btn = $('#draw-toggle');
+    const panel = $('#draw-panel');
+    if (!btn || !panel) return;
+    const countEl = $('#draw-count');
+    const namesEl = $('#draw-names');
+    const portalName = (i) => (map.portals[i] && map.portals[i].name) || ('#' + i);
+    const update = () => {
+      if (countEl) countEl.textContent = `已绘制 ${map.drawEdges.length} 条`;
+      if (!namesEl) return;
+      if (!map.drawEdges.length) {
+        namesEl.textContent = map.drawPending != null
+          ? `起点：${portalName(map.drawPending)}，再点另一个 portal 完成`
+          : '点击地图上的 portal 开始，再点另一个 portal 完成一条 link；只支持 portal ↔ portal，鼠标会自动吸附。';
+        return;
+      }
+      const recent = map.drawEdges.slice(-3).map(([a, b]) =>
+        `${portalName(a)} ↔ ${portalName(b)}`);
+      namesEl.textContent = recent.join('；')
+        + (map.drawEdges.length > 3 ? ` … 共 ${map.drawEdges.length} 条` : '')
+        + (map.drawPending != null ? `；起点：${portalName(map.drawPending)}` : '');
+    };
+    map.onDrawChange = update;
+    const setMode = (on) => {
+      map.drawMode = !!on;
+      btn.classList.toggle('active', map.drawMode);
+      panel.hidden = !map.drawMode;
+      map.canvas.classList.toggle('drawing', map.drawMode);
+      if (map.drawMode) {
+        // 绘制与分区互斥，避免点击语义冲突
+        map.selMode = false;
+        map.selDraft = null;
+        const sp = $('#sel-panel');
+        if (sp) sp.hidden = true;
+        const sb = $('#sel-toggle');
+        if (sb) sb.classList.remove('active');
+        map.hideTooltip();
+      } else {
+        map.drawPending = null;
+        map.drawSnap = null;
+      }
+      map.dirty = true;
+      update();
+    };
+    btn.addEventListener('click', () => setMode(!map.drawMode));
+    const close = $('#draw-close');
+    if (close) close.addEventListener('click', () => setMode(false));
+    const clear = $('#draw-clear');
+    if (clear) clear.addEventListener('click', () => map.clearDraw());
+    const undo = $('#draw-undo');
+    if (undo) undo.addEventListener('click', () => {
+      if (!map.drawEdges.length) return;
+      map.drawEdges.pop();
+      map.dirty = true;
+      update();
+    });
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && map.drawMode) {
+        if (map.drawPending != null) {
+          map.drawPending = null;
+          map.dirty = true;
+          update();
+        } else {
+          setMode(false);
+        }
+      }
+    });
+    update();
+  }
+
   function updateSelCount() {
     const el = $('#sel-count');
     if (el) el.textContent = `已选 ${map.selected.size} 个 portal`;
@@ -2318,6 +2579,10 @@
     }
     const exit = $('#step-exit');
     if (exit) exit.addEventListener('click', () => map.stepExit());
+    const agentSel = $('#step-agent');
+    if (agentSel) {
+      agentSel.addEventListener('change', () => map.setStepAgent(agentSel.value));
+    }
     const gif = $('#gif-btn');
     if (gif) gif.addEventListener('click', () => openGifDialog());
     window.addEventListener('keydown', (ev) => {
@@ -2434,6 +2699,8 @@
     const num = (id) => Number($('#' + id).value);
     return {
       num_agents: num('num_agents'),
+      num_solutions: num('num_solutions'),
+      no_time_limit: $('#no_time_limit') ? $('#no_time_limit').checked : false,
       num_field_iterations: num('num_field_iterations'),
       num_cpus: num('num_cpus'),
       max_route_solutions: num('max_route_solutions'),
@@ -2456,6 +2723,9 @@
   function saveForm() {
     localStorage.setItem('maxfield.portals', $('#portals').value);
     localStorage.setItem('maxfield.form', JSON.stringify(collectParams()));
+    if ($('#hide_unused')) {
+      localStorage.setItem('maxfield.hideUnused', $('#hide_unused').checked ? '1' : '0');
+    }
   }
 
   function syncModeInputs() {
@@ -2482,9 +2752,10 @@
         const p = JSON.parse(form);
         ['num_agents', 'num_field_iterations', 'num_cpus',
           'max_route_solutions', 'max_route_runtime', 'under_field_limit',
+          'num_solutions',
           'walk_pace']
           .forEach((key) => { if (p[key] != null) $('#' + key).value = p[key]; });
-        ['output_csv', 'images', 'step_plots', 'path_first'].forEach((key) => {
+        ['output_csv', 'images', 'step_plots', 'path_first', 'no_time_limit'].forEach((key) => {
           if (p[key] != null) $('#' + key).checked = !!p[key];
         });
         if (p.mode && $('#mode')) $('#mode').value = p.mode;
@@ -2509,6 +2780,11 @@
         syncModeInputs();
       } catch (e) { /* ignore */ }
     }
+    const hideUnused = localStorage.getItem('maxfield.hideUnused');
+    if ($('#hide_unused')) {
+      $('#hide_unused').checked = hideUnused == null ? true : hideUnused !== '0';
+    }
+    map.hideUnused = $('#hide_unused') ? $('#hide_unused').checked : true;
     const parsed = parsePortals($('#portals').value);
     state.portals = parsed.portals;
     updatePortalCount(parsed.warnings);
@@ -2521,15 +2797,22 @@
       applyPortalText($('#portals').value);
     });
     ['num_agents', 'num_field_iterations', 'num_cpus', 'max_route_solutions',
-      'max_route_runtime', 'under_field_limit', 'walk_pace'].forEach((id) => {
+      'max_route_runtime', 'under_field_limit', 'walk_pace', 'num_solutions'].forEach((id) => {
       $('#' + id).addEventListener('input', () => {
         if (id === 'under_field_limit') syncPresetFromLimit($('#' + id).value);
         saveForm();
       });
     });
-    ['output_csv', 'images', 'step_plots'].forEach((id) => {
+    ['output_csv', 'images', 'step_plots', 'no_time_limit', 'hide_unused'].forEach((id) => {
       $('#' + id).addEventListener('change', saveForm);
     });
+    if ($('#hide_unused')) {
+      $('#hide_unused').addEventListener('change', () => {
+        map.hideUnused = $('#hide_unused').checked;
+        map.hideTooltip();
+        map.dirty = true;
+      });
+    }
     ['mode', 'layers', 'agent_strategy'].forEach((id) => {
       const el = $('#' + id);
       if (!el) return;
@@ -3039,6 +3322,13 @@
     // 开始新任务时清掉上一个任务的内容，恢复初始视图：
     // 地图只留 portal，任务清单/钥匙/输出文件/JSON/调试 显示占位。
     state.result = null;
+    state.solutions = null;
+    state.solutionIndex = 0;
+    const solBar = $('#solution-bar');
+    if (solBar) {
+      solBar.hidden = true;
+      solBar.innerHTML = '';
+    }
     state.files = [];
     state.activeAgent = 0;
     if (portals && portals.length) map.setData(portals, null);
@@ -3189,6 +3479,9 @@
     const frac = Math.min(1, Math.max(0, Number(job.progress) || 0));
     const eta = { text: '—', sub: '按已用时间与当前进度推算（仅供参考）' };
     const now = Date.now();
+    const hbAt = job.heartbeat_at ? new Date(job.heartbeat_at).getTime() : 0;
+    const hbAge = hbAt ? Math.max(0, Math.round((now - hbAt) / 1000)) : null;
+    const noLimit = job.timeout === 0 || !!(job.params && job.params.no_time_limit);
     if (state.eta.jobId !== job.id) {
       state.eta = { jobId: job.id, frac, changedAt: now, stalled: false };
     } else if (frac !== state.eta.frac) {
@@ -3210,11 +3503,29 @@
       const doneAt = new Date(now + remain * 1000);
       eta.sub = `预计完成 ${doneAt.toLocaleTimeString('zh-CN', { hour12: false })}（本机时间）`;
     }
+    let hbText = '—';
+    let hbSub = '等待计算进程上报心跳';
+    if (job.state === 'running') {
+      if (hbAge == null) {
+        hbText = '等待中';
+        hbSub = '尚未收到计算进程心跳';
+      } else if (hbAge <= 15) {
+        hbText = `活跃 · ${hbAge}s 前`;
+        hbSub = noLimit ? '无时间上限模式：进程仍在运行，不会自动终止' : '计算进程仍在运行';
+      } else {
+        hbText = `已 ${hbAge}s 无心跳`;
+        hbSub = noLimit
+          ? '无时间上限模式：进程仍在运行（可能正在大步骤计算，心跳间隔较长）'
+          : `超过 15 秒没有心跳；${job.timeout ? `任务上限 ${Math.round(job.timeout)} 秒` : '任务不会自动超时'}`;
+      }
+    }
     const cards = [
       { k: '状态', v: job.state === 'queued' ? '排队中' : '计算中', cls: 'hot',
-        d: job.state === 'queued' ? '等待空闲的计算进程' : '结果完成后自动刷新' },
+        d: job.state === 'queued' ? '等待空闲的计算进程'
+          : (noLimit ? '无时间上限模式，进程持续运行' : '结果完成后自动刷新') },
       { k: '进度', v: pct + '%', d: msg || '生成 field 方案中' },
       { k: '已用时', v: used, d: '多进程生成阶段完成后进度会快速推进' },
+      { k: '活跃心跳', v: hbText, d: hbSub },
       { k: '预计剩余时间', v: eta.text, d: eta.sub },
       { k: '任务', v: job.id, d: '在下方进度条可查看实时状态' },
     ];
@@ -3275,6 +3586,11 @@
   }
 
   async function loadResult(result) {
+    const sols = (result && Array.isArray(result.solutions) && result.solutions.length > 1)
+      ? result.solutions : null;
+    state.solutions = sols;
+    state.solutionIndex = 0;
+    if (sols) result = sols[0];
     state.result = result;
     const portals = result.portals.map((p) => ({
       i: p.i, lat: p.lat, lon: p.lon, keys: p.keys, sbul: p.sbul,
@@ -3284,6 +3600,7 @@
     map.setData(portals, result);
     map.fit();
     updateEmptyHint();
+    renderSolutionBar();
     renderStats(result);
     renderDebug(state.job);
     state.activeAgent = 0;
@@ -3291,6 +3608,52 @@
     renderKeys(result);
     renderJson(result);
     await refreshFiles();
+  }
+
+  function renderSolutionBar() {
+    const bar = $('#solution-bar');
+    if (!bar) return;
+    const sols = state.solutions;
+    if (!sols || sols.length < 2) {
+      bar.hidden = true;
+      bar.innerHTML = '';
+      return;
+    }
+    bar.hidden = false;
+    bar.innerHTML = `<span class="sol-title">方案切换（共 ${sols.length} 套，可分别查看/导出）</span>`
+      + sols.map((s, i) => {
+        const st = (s.stats) || {};
+        return `<button type="button" class="sol-btn${i === state.solutionIndex ? ' active' : ''}" data-sol="${i}"
+          title="AP ${fmtInt(st.ap || 0)} · link ${fmtInt(st.num_links || 0)} · field ${fmtInt(st.num_fields || 0)}">`
+          + `方案 ${i + 1}</button>`;
+      }).join('');
+    $$('.sol-btn', bar).forEach((btn) => {
+      btn.addEventListener('click', () => selectSolution(Number(btn.dataset.sol)));
+    });
+  }
+
+  function selectSolution(index) {
+    const sols = state.solutions;
+    if (!sols || !sols.length) return;
+    const i = Math.max(0, Math.min(sols.length - 1, Number(index) || 0));
+    if (i === state.solutionIndex) return;
+    state.solutionIndex = i;
+    const result = sols[i];
+    state.result = result;
+    const portals = result.portals.map((p) => ({
+      i: p.i, lat: p.lat, lon: p.lon, keys: p.keys, sbul: p.sbul,
+      more_keys: p.more_keys, name: p.name,
+    }));
+    state.portals = portals;
+    map.setData(portals, result, true);
+    renderSolutionBar();
+    renderStats(result);
+    renderDebug(state.job);
+    state.activeAgent = 0;
+    renderRoute(result);
+    renderKeys(result);
+    renderJson(result);
+    refreshFiles();
   }
 
   // ------------------------------------------------------------------ render: stats
@@ -3424,6 +3787,16 @@
   }
 
   // ------------------------------------------------------------------ render: keys
+  function keyHaveOf(k) {
+    const v = state.keyHave[k.name];
+    if (v === undefined || v === null || v === '' || !Number.isFinite(Number(v))) return k.have;
+    return Math.max(0, Math.round(Number(v)));
+  }
+
+  function keyRemainingOf(k) {
+    return k.more_keys ? 0 : Math.max(0, k.needed - keyHaveOf(k));
+  }
+
   function renderKeys(result) {
     const pane = $('#tab-keys');
     const nameOf = (i) => (result.portals[i] && result.portals[i].name) || ('#' + i);
@@ -3438,15 +3811,37 @@
       perAgent.push(m);
     }
     const agentHeads = Array.from({ length: numAgents }, (_, a) => `<th>探员 ${a + 1}</th>`).join('');
-    const rows = result.key_prep.map((k) => {
+    const sort = state.keySort || { key: 'default', dir: 1 };
+    const indexed = result.key_prep.map((k, idx) => ({ k, idx, have: keyHaveOf(k), rem: keyRemainingOf(k) }));
+    if (sort.key && sort.key !== 'default') {
+      const dir = sort.dir < 0 ? -1 : 1;
+      const val = (it) => {
+        if (sort.key === 'portal') return String(it.k.name || '').localeCompare(String(it.k.name || ''), 'zh-CN');
+        if (sort.key === 'sb') return Number(it.k.sbul_used || 0);
+        if (sort.key === 'needed') return Number(it.k.needed || 0);
+        if (sort.key === 'have') return Number(it.have || 0);
+        if (sort.key === 'remaining') return Number(it.rem || 0);
+        return 0;
+      };
+      indexed.sort((a, b) => {
+        const va = val(a); const vb = val(b);
+        let cmp = 0;
+        if (typeof va === 'string') cmp = va < vb ? -1 : (va > vb ? 1 : 0);
+        else cmp = va - vb;
+        if (cmp === 0) cmp = a.idx - b.idx;
+        return cmp * dir;
+      });
+    }
+    const rows = indexed.map(({ k, have, rem }) => {
       const cells = perAgent.map((m) => {
         const n = m.get(k.portal) || 0;
         return `<td class="${n ? 'k-keys' : 'muted'}">${n ? fmtInt(n) : '—'}</td>`;
       }).join('');
       return `<tr><td>${esc(k.name)}</td><td class="${k.more_keys ? 'k-keys' : 'muted'}">${k.more_keys ? 'MoreKeys' : '—'}</td>`
         + `<td class="${k.sbul_used ? 'k-keys' : 'muted'}" title="出度 ${k.out_degree || 0}：${k.sbul_used ? `需 ${k.sbul_used} 个 SBUL` : '8 出度内，不需要 SBUL'}">${fmtInt(k.sbul_used || 0)}</td>`
-        + `<td>${fmtInt(k.needed)}</td><td>${fmtInt(k.have)}</td>`
-        + `<td class="${k.remaining ? 'warn' : 'muted'}">${fmtInt(k.remaining)}</td>${cells}</tr>`;
+        + `<td>${fmtInt(k.needed)}</td>`
+        + `<td><input type="number" class="key-have-input" data-portal="${esc(k.name)}" min="0" step="1" value="${esc(String(have))}" title="可手动输入现有 key（仅本地显示）"></td>`
+        + `<td class="key-rem" data-remaining="${esc(k.name)}">${rem ? `<span class="warn">${fmtInt(rem)}</span>` : '<span class="muted">0</span>'}</td>${cells}</tr>`;
     }).join('');
     const totals = perAgent.map((m) => {
       let sum = 0;
@@ -3461,6 +3856,20 @@
       <h3 class="block">被连接 portal（先被 link 连接）</h3>
       ${chips(result.ownership.incoming, 'in')}
       <h3 class="block">key 准备（按 portal，多人协作按探员分列）</h3>
+      <div class="key-sort">
+        <label>排序
+          <select id="key-sort-key">
+            <option value="default">默认</option>
+            <option value="portal">portal</option>
+            <option value="sb">SBUL</option>
+            <option value="needed">需要 key</option>
+            <option value="have">现有 key</option>
+            <option value="remaining">待准备 key</option>
+          </select>
+        </label>
+        <button type="button" id="key-sort-dir" class="ghost">${sort.dir < 0 ? '倒序 ↓' : '正序 ↑'}</button>
+        <span class="muted small">「现有」列可直接输入 key 数量</span>
+      </div>
       <div class="table-wrap"><table class="grid">
         <thead><tr><th>portal</th><th>MoreKeys</th><th title="理论所需 SBUL 数量（每 portal 最多 4 个）">SBUL</th><th>需要</th><th>现有</th><th>待准备</th>${agentHeads}</tr></thead>
         <tbody>${rows}
@@ -3469,6 +3878,7 @@
       </table></div>
       <p class="muted small">SBUL = 该 portal 理论所需 SBUL 数量（每 portal 最多 4 个）：出度 1–8 不用，9–16 需 1 个，17–24 需 2 个，25–32 需 3 个，33–40 需 4 个。设计阶段统一按理论最大值 40 出度计算。</p>
       <p class="muted small">MoreKeys（输入里写 <code>mk</code>）表示多人共享 key 池：该 portal 的 key 视为已备足，不计入「待准备」和单个探员的携带清单。</p>
+      <p class="muted small">「现有」列可手动输入 key 数量（保存在本机浏览器），并据此重新计算「待准备」；不会修改输入的 portal 列表或计算方案。</p>
       <h3 class="block">各探员负责携带的 key</h3>`;
     if (!result.agent_keys.length) html += '<p class="muted small">无</p>';
     result.agent_keys.forEach((items, idx) => {
@@ -3480,6 +3890,34 @@
       }
     });
     pane.innerHTML = html;
+    const sortSel = $('#key-sort-key');
+    if (sortSel) {
+      sortSel.value = sort.key || 'default';
+      sortSel.addEventListener('change', () => {
+        state.keySort.key = sortSel.value;
+        renderKeys(state.result);
+      });
+    }
+    const dirBtn = $('#key-sort-dir');
+    if (dirBtn) {
+      dirBtn.addEventListener('click', () => {
+        state.keySort.dir = (state.keySort.dir < 0 ? 1 : -1);
+        renderKeys(state.result);
+      });
+    }
+    $$('.key-have-input', pane).forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const name = inp.dataset.portal || '';
+        const raw = String(inp.value || '').trim();
+        if (raw === '') delete state.keyHave[name];
+        else {
+          const v = Number(raw);
+          if (Number.isFinite(v)) state.keyHave[name] = Math.max(0, Math.round(v));
+        }
+        try { localStorage.setItem('maxfield.keyHave', JSON.stringify(state.keyHave)); } catch (e) { /* ignore */ }
+        renderKeys(state.result);
+      });
+    });
   }
 
   // ------------------------------------------------------------------ render: files / json
@@ -3553,6 +3991,11 @@
       showError('导入失败：不是本工具导出的任务 JSON（缺少 portals / stats）。');
       return;
     }
+    const sols = (result && Array.isArray(result.solutions) && result.solutions.length > 1)
+      ? result.solutions : null;
+    state.solutions = sols;
+    state.solutionIndex = 0;
+    if (sols) result = sols[0];
     state.result = result;
     state.job = null;
     state.jobId = null;
@@ -3560,6 +4003,7 @@
     map.setData(result.portals, Object.assign({}, result, { fields: result.fields || [] }));
     map.fit();
     updateEmptyHint();
+    renderSolutionBar();
     renderStats(result);
     renderDebug(null);
     renderRoute(result);
