@@ -320,14 +320,25 @@ class Plan:
                   if getattr(result, 'ap', -1) < 0]
         valid = [result for result in results if result.ap >= 0]
         if not valid:
+            existing_conflict = any(
+                isinstance(getattr(result, 'graph', None), dict)
+                and result.graph.get('_reject') == 'crossing_existing'
+                for result in failed)
+            hint = ''
+            if existing_conflict:
+                hint = (
+                    " Every attempt produced new links crossing an existing "
+                    "link (existing links are treated as fixed). Remove or "
+                    "redraw existing links that cut across the portal set, "
+                    "or use a portal set compatible with them.")
             raise RuntimeError(
                 "Unable to generate any valid fielding plan from this "
                 "portal set after {0} iterations. The portals may be "
                 "too collinear/duplicated, or they may all be on the "
                 "convex hull with no interior portals; a pinned start "
                 "triangle may also be rejected because its links cross "
-                "(Ingress does not allow crossing links).".format(
-                    num_field_iterations))
+                "(Ingress does not allow crossing links).{1}".format(
+                    num_field_iterations, hint))
         if failed and self.verbose:
             print("Discarded {0} of {1} generated plans (dead ends).".
                   format(len(failed), len(results)))

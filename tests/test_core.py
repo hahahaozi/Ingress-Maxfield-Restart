@@ -475,6 +475,19 @@ class PlanBuildTest(unittest.TestCase):
         for i, n in needed.items():
             self.assertEqual(n, dests.count(i))
 
+    def test_crossings_with_existing_link_are_flagged(self):
+        import networkx as nx
+        from server.maxfield.generator import _count_crossings
+        points = [(0.0, 0.0), (2.0, 2.0), (2.0, 0.0), (0.0, 2.0)]
+        graph = nx.DiGraph()
+        graph.add_edge(0, 1, existing=True)
+        graph.add_edge(2, 3, existing=False)
+        self.assertEqual(_count_crossings(graph, points), (1, 1))
+        graph2 = nx.DiGraph()
+        graph2.add_edge(0, 1, existing=True)
+        graph2.add_edge(2, 3, existing=True)
+        self.assertEqual(_count_crossings(graph2, points), (0, 0))
+
     def test_bamboo_existing_link_is_reused(self):
         params = {
             'mode': 'bamboo',

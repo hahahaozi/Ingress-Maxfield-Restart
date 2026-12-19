@@ -67,6 +67,7 @@ def _count_crossings(graph, portals_gno):
     links = [(int(u), int(v), bool(data.get('existing')))
              for u, v, data in graph.edges(data=True)]
     crossings = 0
+    existing_crossings = 0
     for i in range(len(links)):
         a, b, ea = links[i]
         pa, pb = coords[a], coords[b]
@@ -78,7 +79,9 @@ def _count_crossings(graph, portals_gno):
                 continue
             if _segments_cross(pa, pb, coords[c], coords[d]):
                 crossings += 1
-    return crossings
+                if ea or eb:
+                    existing_crossings += 1
+    return crossings, existing_crossings
 
 
 def _zone_by_portal(plan):
@@ -196,11 +199,14 @@ class Generator:
         # cross deeper links).  Discarding such plans lets the
         # optimizer keep searching for a planar one.
         #
-        if _count_crossings(graph, self.plan.portals_gno) > 0:
+        crossings, existing_crossings = _count_crossings(
+            graph, self.plan.portals_gno)
+        if crossings > 0:
             graph.ap = -1
             graph.length = np.inf
             graph.max_keys = np.inf
-            graph.graph['_reject'] = 'crossing'
+            graph.graph['_reject'] = (
+                'crossing_existing' if existing_crossings else 'crossing')
             return graph
         #
         # Assign fields and link dependencies to all links in graph
