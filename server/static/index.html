@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ingress Maxfield · 计划生成器</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpolygon points='32,4 60,32 32,60 4,32' fill='none' stroke='%237c5cff' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23ff6ec7'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css?v=27">
+<link rel="stylesheet" href="/static/style.css?v=28">
 </head>
 <body>
 <header class="topbar">
@@ -326,6 +326,13 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
         <option value="dark">黑色</option>
       </select>
     </div>
+    <div class="field">
+      <label>错误汇报 <span class="hint">上传当前 Po 列表、计算参数、错误信息、任务日志与结果等诊断信息（不含 API Key）</span></label>
+      <div class="report-row">
+        <button type="button" id="settings-report" class="ghost">汇报错误</button>
+        <span id="report-status" class="muted small" role="status"></span>
+      </div>
+    </div>
     <div id="set-status" class="muted small"></div>
     <div class="modal-actions">
       <button type="button" id="settings-clear" class="link-btn danger">清除已保存配置</button>
@@ -430,6 +437,6 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
   </div>
 </div>
 
-<script src="/static/app.js?v=73"></script>
+<script src="/static/app.js?v=74"></script>
 </body>
 </html>

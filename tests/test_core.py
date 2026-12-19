@@ -1431,3 +1431,52 @@ class MultiSolutionTest(unittest.TestCase):
                 self.assertIsNone(manager.request_payload('20260101-000000-000000'))
             finally:
                 manager.executor.shutdown(wait=False)
+
+    def test_api_report_error_saves_diagnostic_bundle(self):
+        import tempfile
+        from pathlib import Path
+        from fastapi.testclient import TestClient
+        from server.app import create_app
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            jobdir = data_dir / 'jobs' / '20260101-000000-abcdef'
+            jobdir.mkdir(parents=True)
+            (jobdir / 'status.json').write_text(json.dumps({
+                'id': jobdir.name, 'state': 'failed', 'progress': 0.5,
+                'message': 'failed', 'error': 'boom',
+                'created_at': 1.0, 'finished_at': 2.0,
+            }), encoding='utf-8')
+            (jobdir / 'request.json').write_text(json.dumps({
+                'portals': 'A; 38.03,-78.47\nB; 38.04,-78.46',
+                'params': {'mode': 'maximize'},
+            }), encoding='utf-8')
+            (jobdir / 'log.txt').write_text('some log line\n', encoding='utf-8')
+            with mock.patch.dict(os.environ, {'MAXFIELD_DATA': tmp, 'MAXFIELD_PREWARM': '0'}):
+                app = create_app(ROOT)
+                with TestClient(app) as client:
+                    payload = {
+                        'portals_text': 'A; 38.03,-78.47\nB; 38.04,-78.46',
+                        'params': {'mode': 'bamboo', 'layers': 4},
+                        'error': '测试错误',
+                        'client': {'user_agent': 'test-agent'},
+                    }
+                    res = client.post('/api/report-error', json=payload)
+                    self.assertEqual(res.status_code, 200, res.text)
+                    body = res.json()
+                    self.assertTrue(body['ok'])
+                    self.assertTrue(body['file'].startswith('data/reports/'))
+                    report_file = data_dir / 'reports' / (body['report_id'] + '.json')
+                    self.assertTrue(report_file.is_file())
+                    report = json.loads(report_file.read_text(encoding='utf-8'))
+                    self.assertEqual(report['error'], '测试错误')
+                    self.assertEqual(report['portals_text'], payload['portals_text'])
+                    self.assertEqual(report['params']['layers'], 4)
+                    self.assertEqual(report['job_id'], jobdir.name)
+                    self.assertEqual(report['job']['snapshot']['state'], 'failed')
+                    self.assertIn('some log line', report['job']['snapshot']['log'])
+                    self.assertEqual(report['client']['user_agent'], 'test-agent')
+                    self.assertIn('version', report['server'])
+                    self.assertNotIn('api_key', json.dumps(report).lower())
+                    bad = client.post('/api/report-error', json={'portals_text': 42})
+                    self.assertEqual(bad.status_code, 400)

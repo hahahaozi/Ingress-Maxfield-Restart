@@ -1524,3 +1524,5 @@ textarea#zones-blocked:focus {
 #step-agent { padding: 5px 8px; font-size: 12px; }
 [data-theme="light"] .sol-btn { color: #475569; }
 [data-theme="light"] .sol-btn.active { color: #4c1d95; border-color: #7c5cff; background: rgba(124, 92, 255, .14); }
+.report-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.report-row #report-status { min-width: 0; overflow-wrap: anywhere; }

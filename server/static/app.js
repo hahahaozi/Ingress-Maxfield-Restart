@@ -121,7 +121,35 @@
       speed_mps: 4.2, editing: false, avoidMode: false, editAgent: 0,
       waypoints: {}, avoid: [], dirty: false, saved: false, jobId: null,
     },
+    lastError: null,
+    clientErrors: [],
   };
+
+  window.addEventListener('error', (ev) => {
+    try {
+      state.clientErrors.push({
+        type: 'error',
+        message: String(ev.message || ''),
+        source: String(ev.filename || ''),
+        line: ev.lineno || 0,
+        column: ev.colno || 0,
+        time: new Date().toISOString(),
+      });
+      if (state.clientErrors.length > 20) state.clientErrors.shift();
+    } catch (e) { /* ignore */ }
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    try {
+      const r = ev.reason;
+      state.clientErrors.push({
+        type: 'unhandledrejection',
+        message: r && r.message ? String(r.message) : String(r),
+        stack: r && r.stack ? String(r.stack).slice(0, 2000) : '',
+        time: new Date().toISOString(),
+      });
+      if (state.clientErrors.length > 20) state.clientErrors.shift();
+    } catch (e) { /* ignore */ }
+  });
 
   // ------------------------------------------------------------------ API
   async function api(path, opts) {
@@ -2912,6 +2940,67 @@
     });
     $('#settings-save').addEventListener('click', saveSettings);
     $('#settings-clear').addEventListener('click', clearSettings);
+    const reportBtn = $('#settings-report');
+    if (reportBtn) reportBtn.addEventListener('click', reportError);
+  }
+
+  async function reportError() {
+    const btn = $('#settings-report');
+    const statusEl = $('#report-status');
+    const rawError = () => {
+      if (state.lastError) return state.lastError;
+      const box = $('#error-box');
+      if (box && !box.hidden && !box.classList.contains('notice')) return box.textContent || '';
+      return '';
+    };
+    let params = {};
+    try { params = collectParams(); } catch (e) { params = { _collect_error: String(e && e.message || e) }; }
+    let jobSummary = null;
+    if (state.job) {
+      jobSummary = {
+        id: state.job.id,
+        state: state.job.state,
+        progress: state.job.progress,
+        message: state.job.message,
+        error: state.job.error,
+        params: state.job.params,
+      };
+    }
+    const payload = {
+      job_id: state.jobId || '',
+      error: rawError(),
+      portals_text: ($('#portals') && $('#portals').value) || '',
+      params,
+      client: {
+        user_agent: navigator.userAgent || '',
+        language: navigator.language || '',
+        url: location.href,
+        time: new Date().toISOString(),
+        screen: { width: window.screen.width, height: window.screen.height },
+        page_version: (state.config && state.config.version) || '',
+        active_tab: (document.querySelector('.tabs button.active') || {}).dataset
+          ? document.querySelector('.tabs button.active').dataset.tab : '',
+        job: jobSummary,
+        last_error: state.lastError || '',
+        client_errors: state.clientErrors.slice(-20),
+      },
+    };
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = '正在上传报告…';
+    try {
+      const res = await api('/api/report-error', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (statusEl) {
+        statusEl.textContent = '已上传：' + (res.report_id || '') + '（' +
+          Math.max(1, Math.round((res.bytes || 0) / 1024)) + ' KB，服务器文件 ' + (res.file || '') + '）';
+      }
+    } catch (err) {
+      if (statusEl) statusEl.textContent = '上传失败：' + err.message;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   function updateSettingsStatus(info) {
@@ -4539,6 +4628,7 @@
   }
 
   function showError(msg) {
+    state.lastError = String(msg);
     const box = $('#error-box');
     box.classList.remove('notice');
     box.hidden = false;

@@ -213,6 +213,7 @@ docker run -d -p 8000:8000 -v maxfield-data:/app/data ingress-maxfield
 | GET | `/api/assistant/config` | 当前大模型配置（不含 Key，只含 `configured` / `has_key` / `source` 等） |
 | POST | `/api/assistant/config` | 保存大模型配置（右上角 ⚙ 设置使用）：`{base_url, api_key, model, timeout}` |
 | DELETE | `/api/assistant/config` | 清除已保存的大模型配置（环境变量仍生效） |
+| POST | `/api/report-error` | 设置 → 汇报错误：保存当前 Po 列表、计算参数、错误信息、任务日志/结果等到 `data/reports/<report_id>.json`，返回 `{ok, report_id, file, bytes}` |
 
 
 请求参数（`params`，全部可选）：
@@ -632,6 +633,7 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
 - portal 悬停新增 `links in / links out`；- 概况删除「交叉 link / 出入口提醒」卡，新增「预计 MUs」= field 总面积 ÷ 1e6 × 2000（按 2000 人/km² 粗估）。
 - JSON 页签：复制 / 导出 JSON / 导入 JSON（导入仅本页展示）。
 - 设置 → 主题：白色 / 黑色 / 跟随系统时间（8–18 点白，18–8 点黑）。浅色主题有独立的画布调色板（底色/网格/portal/link/field/层数色）与组件配色；「钥匙与准备」按探员分列显示每人每 portal 需要的 key。
+- 设置 → 错误汇报：一键上传当前 Po 列表、计算参数、页面错误、最近/当前任务的请求、日志、状态与结果（`plan.json`）等诊断信息到服务器 `data/reports/`，不会发送大模型 API Key。
 - 深链搜索做了进程内缓存；`[plan]` 过程行会出现在「后端输出」里。
 
 ## 23. 同时行动多人调度（v1.7.4）

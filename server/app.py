@@ -30,6 +30,8 @@ import datetime
 import json
 import mimetypes
 import os
+import platform
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -44,7 +46,7 @@ from .maxfield.maxfield import (PortalParseError, __version__,
 from .planbuild import (_merge_zones, _parse_existing_links,
                         _parse_start_vertices, _parse_zones)
 
-SERVER_VERSION = '1.7.21'
+SERVER_VERSION = '1.7.22'
 
 MAX_PORTALS_TEXT = 200_000
 
@@ -462,6 +464,86 @@ def create_app(project_root=None):
         """Forget saved web settings (environment variables still apply)."""
         llm.clear_settings()
         return {'ok': True, 'assistant': dict(llm.config())}
+
+    @app.post('/api/report-error')
+    def report_error(body: dict):
+        """Save a diagnostic error report (portals, params, job artifacts)."""
+        if not isinstance(body, dict):
+            raise HTTPException(400, '请求格式错误')
+        portals_text = body.get('portals_text') or ''
+        if not isinstance(portals_text, str):
+            raise HTTPException(400, 'portals_text 必须是字符串')
+        if len(portals_text) > 2_000_000:
+            raise HTTPException(413, 'portal 列表过大（上限 2 MB）')
+        params = body.get('params')
+        if params is not None and not isinstance(params, dict):
+            raise HTTPException(400, 'params 必须是对象')
+        now = datetime.datetime.now().astimezone()
+        report_id = now.strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:8]
+        jobs = manager.list(limit=20)
+        job_id = str(body.get('job_id') or '').strip()
+        if not job_id:
+            failed = next((j for j in jobs if j.get('state') == 'failed'), None)
+            job_id = failed['id'] if failed else (jobs[0]['id'] if jobs else '')
+        job_block = None
+        job = manager.get_job(job_id)
+        if job is not None:
+            artifacts = {}
+            for name in ('request.json', 'status.json', 'worker_status.json'):
+                path = job.dir / name
+                if path.is_file():
+                    try:
+                        artifacts[name] = path.read_text(encoding='utf-8')
+                    except (OSError, UnicodeDecodeError):
+                        artifacts[name] = None
+            plan = None
+            plan_path = job.dir / 'plan.json'
+            if plan_path.is_file():
+                try:
+                    size = plan_path.stat().st_size
+                    if size <= 5 * 1024 * 1024:
+                        plan = json.loads(plan_path.read_text(encoding='utf-8'))
+                    else:
+                        plan = {'omitted': True, 'size': size}
+                except (OSError, ValueError):
+                    plan = None
+            job_block = {
+                'id': job_id,
+                'snapshot': manager.get(job_id, include_log=True),
+                'request': artifacts.get('request.json'),
+                'status': artifacts.get('status.json'),
+                'worker_status': artifacts.get('worker_status.json'),
+                'plan': plan,
+                'files': manager.files(job_id) or [],
+            }
+        client = body.get('client')
+        report = {
+            'report_id': report_id,
+            'created_at': now.isoformat(timespec='seconds'),
+            'server': {
+                'version': SERVER_VERSION,
+                'maxfield': __version__,
+                'python': platform.python_version(),
+                'platform': platform.platform(),
+            },
+            'client': client if isinstance(client, dict) else {},
+            'error': body.get('error'),
+            'portals_text': portals_text,
+            'params': params or {},
+            'job_id': job_id,
+            'job': job_block,
+            'recent_jobs': jobs,
+        }
+        reports_dir = manager.data_dir / 'reports'
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        path = reports_dir / (report_id + '.json')
+        _write_json_atomic(str(path), report)
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+        return {'ok': True, 'report_id': report_id,
+                'file': 'data/reports/' + path.name, 'bytes': size}
 
     @app.post('/api/plan')
     def create_plan(body: dict):
