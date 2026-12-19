@@ -291,7 +291,9 @@ class JobManager:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, encoding='utf-8',
             errors='replace', bufsize=1, env=env,
-            start_new_session=(os.name != 'nt'))
+            start_new_session=(os.name != 'nt'),
+            creationflags=(subprocess.CREATE_NO_WINDOW
+                           if os.name == 'nt' else 0))
         daemon = _WorkerDaemon(proc)
         deadline = time.time() + 90.0
         while time.time() < deadline:
@@ -454,7 +456,9 @@ class JobManager:
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding='utf-8', errors='replace',
                 bufsize=1, env=env,
-                start_new_session=(os.name != 'nt'))
+                start_new_session=(os.name != 'nt'),
+                creationflags=(subprocess.CREATE_NO_WINDOW
+                               if os.name == 'nt' else 0))
         except OSError as err:
             self._update(job, state='failed', finished_at=_now(),
                          error='could not start worker: {0}'.format(err))
