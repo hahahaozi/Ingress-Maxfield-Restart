@@ -1901,7 +1901,8 @@ def run(portals_text, params, progress=None, outdir=None,
             if graph.ap is not None and graph.ap >= 0:
                 chosen = triple
                 break
-            if graph.graph.get('_reject') == 'crossing':
+            if graph.graph.get('_reject') in ('crossing',
+                                               'crossing_existing'):
                 crossing_conflict = True
         if chosen is None:
             if crossing_conflict:

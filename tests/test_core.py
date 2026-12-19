@@ -488,6 +488,20 @@ class PlanBuildTest(unittest.TestCase):
         graph2.add_edge(2, 3, existing=True)
         self.assertEqual(_count_crossings(graph2, points), (0, 0))
 
+    def test_add_link_prunes_crossing_existing_edge(self):
+        import numpy as np
+        import networkx as nx
+        from server.maxfield.field import DeadendError, add_link
+        points = np.array([[0.0, 0.0], [2.0, 2.0], [2.0, 0.0],
+                           [0.0, 2.0]])
+        graph = nx.DiGraph()
+        graph.graph['_portals_gno'] = points
+        graph.add_edge(0, 1, existing=True, order=-1,
+                       reversible=False, fields=[], depends=[])
+        # 2-3 crosses the existing diagonal 0-1.
+        with self.assertRaises(DeadendError):
+            add_link(graph, 2, 3)
+
     def test_bamboo_existing_link_is_reused(self):
         params = {
             'mode': 'bamboo',

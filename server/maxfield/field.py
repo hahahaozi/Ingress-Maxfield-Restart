@@ -42,6 +42,20 @@ class DeadendError(Exception):
         self.explain = message
 
 
+def _orient(a, b, c):
+    return ((b[0] - a[0]) * (c[1] - a[1]) -
+            (b[1] - a[1]) * (c[0] - a[0]))
+
+
+def _segments_cross(a, b, c, d, eps=1e-15):
+    """True if segments a-b and c-d cross at interior points."""
+    o1 = _orient(a, b, c)
+    o2 = _orient(a, b, d)
+    o3 = _orient(c, d, a)
+    o4 = _orient(c, d, b)
+    return (o1 * o2 < -eps) and (o3 * o4 < -eps)
+
+
 def can_add_outbound(graph, portal):
     """
     Check if a link can be added outbound from a portal.
@@ -91,6 +105,26 @@ def add_link(graph, portal1, portal2, reversible=False):
     if (graph.has_edge(portal1, portal2) or
             graph.has_edge(portal2, portal1)):
         return
+    #
+    # A new link must not cross any fixed (existing) link.  Prune such
+    # candidates immediately instead of generating a whole plan and
+    # rejecting it afterwards; this lets the recursive field builder
+    # backtrack into a compatible ear decomposition when one exists.
+    #
+    coords = (graph.graph.get('_portals_gno')
+              if getattr(graph, 'graph', None) is not None else None)
+    if coords is not None:
+        coords = np.asarray(coords)
+        pa, pb = coords[portal1], coords[portal2]
+        for u, v, data in graph.edges(data=True):
+            if not data.get('existing'):
+                continue
+            if len({int(portal1), int(portal2), int(u), int(v)}) < 4:
+                continue
+            if _segments_cross(pa, pb, coords[u], coords[v]):
+                raise DeadendError(
+                    "New link {0}-{1} crosses existing link {2}-{3}".format(
+                        portal1, portal2, u, v))
     #
     # Check that we haven't already reached the outgoing link limit
     #
