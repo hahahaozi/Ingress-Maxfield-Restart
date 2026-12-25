@@ -1822,10 +1822,20 @@
         indices.push(Math.round(i * (total - 1) / Math.max(1, count - 1)));
       }
       const saved = { on: this.step.on, i: this.step.i, tiles: this.layers.tiles };
+      const savedTileState = {
+        provider: this.tileProvider,
+        cache: this.tileCache,
+        tilesOff: this.tilesOff,
+      };
       this.stopStepPlay();
       this.step.on = true;
-      // 底图瓦片跨域会让 canvas 永久被污染（即使之后不画），导出时换一块干净画布
-      this.layers.tiles = false;
+      // 导出时换一块干净画布，并改用 CORS 方式加载的 OSM 官方底图瓦片：
+      // 普通 <img> 瓦片跨域会污染 canvas，导致 getImageData 抛 SecurityError。
+      this.tileProvider = 0;
+      this.tilesOff = false;
+      this.layers.tiles = true;
+      const exportCache = new Map();
+      this.tileCache = exportCache;
       const exportCanvas = document.createElement('canvas');
       exportCanvas.width = this.canvas.width;
       exportCanvas.height = this.canvas.height;
@@ -1836,30 +1846,92 @@
       tmp.width = width;
       tmp.height = height;
       const tctx = tmp.getContext('2d', { willReadFrequently: true });
-      const frames = [];
-      for (let n = 0; n < indices.length; n += 1) {
-        this.step.i = indices[n];
-        this.draw();
-        tctx.drawImage(exportCanvas, 0, 0, width, height);
-        const img = tctx.getImageData(0, 0, width, height).data;
-        const idx = new Uint8Array(width * height);
-        for (let p = 0, q = 0; p < idx.length; p += 1, q += 4) {
-          const r6 = Math.round(img[q] / 51);
-          const g6 = Math.round(img[q + 1] / 51);
-          const b6 = Math.round(img[q + 2] / 51);
-          idx[p] = r6 * 36 + g6 * 6 + b6;
+      // 预载当前视口的 OSM 官方瓦片（crossOrigin=anonymous，服务器返回 ACAO:*）。
+      // 失败/超时的瓦片也写入 exportCache（naturalWidth=0 会被 drawTiles 跳过），
+      // 避免 drawTiles 为缺失的瓦片再创建不带 CORS 的 <img>。
+      if (this.portals.length) {
+        const z = this.tileZoom();
+        const size = Math.pow(2, z);
+        const latToTileY = (lat) => this.mercY(lat, z) / 256;
+        const lonToTileX = (lon) => (lon + 180) / 360 * size;
+        const tl = this.unproject(0, 0);
+        const br = this.unproject(this.w, this.h);
+        const ll0 = this.planeToLonLat(tl.x, tl.y);
+        const ll1 = this.planeToLonLat(br.x, br.y);
+        const x0 = Math.floor(lonToTileX(ll0.lon));
+        const x1 = Math.floor(lonToTileX(ll1.lon));
+        const y0 = Math.floor(latToTileY(ll0.lat));
+        const y1 = Math.floor(latToTileY(ll1.lat));
+        const jobs = [];
+        const loadTile = (tx, ty) => new Promise((resolve) => {
+          const key = '0/' + z + '/' + tx + '/' + ty;
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            exportCache.set(key, img);
+            resolve();
+          };
+          img.onload = finish;
+          img.onerror = finish;
+          setTimeout(finish, 8000);
+          img.src = `https://tile.openstreetmap.org/${z}/${tx}/${ty}.png`;
+        });
+        for (let tx = x0; tx <= x1; tx += 1) {
+          if (tx < 0 || tx >= size) continue;
+          for (let ty = y0; ty <= y1; ty += 1) {
+            if (ty < 0 || ty >= size) continue;
+            jobs.push(loadTile(tx, ty));
+          }
         }
-        frames.push(idx);
-        if (progress) progress((n + 1) / indices.length);
-        // 让出主线程，避免长任务卡死
-        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (jobs.length) await Promise.all(jobs);
       }
-      this.ctx = savedCtx;
-      this.step.on = saved.on;
-      this.step.i = saved.i;
-      this.layers.tiles = saved.tiles;
-      this.updateAttribution();
-      this.dirty = true;
+      const hasTiles = Array.from(exportCache.values()).some((im) => im && im.naturalWidth > 0);
+      const frames = [];
+      try {
+        for (let n = 0; n < indices.length; n += 1) {
+          this.step.i = indices[n];
+          this.draw();
+          tctx.drawImage(exportCanvas, 0, 0, width, height);
+          if (hasTiles) {
+            // OSM 要求署名：把署名直接烧进 GIF 每帧右下角
+            const attr = '© OpenStreetMap contributors';
+            const fs = Math.max(9, Math.round(width / 80));
+            tctx.font = `${fs}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+            const tw = tctx.measureText(attr).width;
+            const x = Math.max(2, width - tw - 7);
+            const y = height - fs - 4;
+            tctx.fillStyle = 'rgba(255,255,255,0.78)';
+            tctx.fillRect(x - 2, y - 1, tw + 5, fs + 3);
+            tctx.fillStyle = '#1d2232';
+            tctx.fillText(attr, x, y + fs - 1);
+          }
+          const img = tctx.getImageData(0, 0, width, height).data;
+          const idx = new Uint8Array(width * height);
+          for (let p = 0, q = 0; p < idx.length; p += 1, q += 4) {
+            const r6 = Math.round(img[q] / 51);
+            const g6 = Math.round(img[q + 1] / 51);
+            const b6 = Math.round(img[q + 2] / 51);
+            idx[p] = r6 * 36 + g6 * 6 + b6;
+          }
+          frames.push(idx);
+          if (progress) progress((n + 1) / indices.length);
+          // 让出主线程，避免长任务卡死
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      } finally {
+        this.ctx = savedCtx;
+        this.step.on = saved.on;
+        this.step.i = saved.i;
+        this.layers.tiles = saved.tiles;
+        this.tileProvider = savedTileState.provider;
+        this.tileCache = savedTileState.cache;
+        this.tilesOff = savedTileState.tilesOff;
+        this.updateAttribution();
+        this.dirty = true;
+      }
       return buildGif(width, height, frames, Math.max(2, Math.round(delay / 10)));
     }
 
@@ -2704,7 +2776,7 @@
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 8000);
-      showInfo('分帧图已生成并开始下载');
+      showNotice('分帧图已生成并开始下载');
     } catch (err) {
       showError('GIF 生成失败：' + (err && err.message ? err.message : err));
     } finally {
@@ -3728,7 +3800,7 @@
     }
     state.files = [];
     state.activeAgent = 0;
-    if (portals && portals.length) map.setData(portals, null);
+    map.setData(portals && portals.length ? portals : [], null);
     const placeholder = (text) =>
       `<p class="muted small" style="padding:10px">${text}</p>`;
     $('#tab-route').innerHTML = placeholder('任务清单将在计算完成后生成。');
@@ -4560,7 +4632,7 @@
       // 最近的任务可能还在跑：先接上它（显示进度并轮询），否则刷新后
       // 既看不到进度，跑完了也不会自动出现结果。
       if (latest.state === 'running' || latest.state === 'queued') {
-        attachJob(latest);
+        await loadJob(latest.id);
       } else if (latest.state === 'done') {
         await loadJob(latest.id);
       } else {
@@ -4588,11 +4660,26 @@
         hideError();
         refreshHistory();
       } else if (job.state === 'running' || job.state === 'queued') {
+        stopPolling();
+        state.jobId = job.id;
+        state.job = job;
+        let portals = [];
+        try {
+          const req = await api('/api/jobs/' + encodeURIComponent(jobId) + '/request');
+          portals = parsePortals(req.portals || '').portals || [];
+        } catch (e) { portals = []; }
+        if (state.jobId !== job.id) return;
+        resetTaskView(portals);
         attachJob(job);
       } else {
         stopPolling();
         setRunning(false);
-        resetTaskView(state.portals);
+        let portals = [];
+        try {
+          const req = await api('/api/jobs/' + encodeURIComponent(jobId) + '/request');
+          portals = parsePortals(req.portals || '').portals || [];
+        } catch (e) { portals = []; }
+        resetTaskView(portals);
         renderFailureStats(job, job.state === 'canceled' ? '已取消' : '计算失败');
         const pct = Math.round((job.progress || 0) * 100);
         $('#progress-wrap').hidden = false;

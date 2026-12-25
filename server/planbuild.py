@@ -876,6 +876,13 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
     validation = validate_plan(
         graph, plan.portals_gno, plan.portals_dists,
         under_field_limit=under_field_limit)
+    if validation['violations']:
+        bad = max(validation['violations'], key=lambda item: item['length'])
+        raise ValueError(
+            '方案无效：存在超过硬性 link 长度上限（{0:g} m）的 link'
+            '（portal {1}–{2} 长 {3} m）。请增加范围内 portal、提高上限或关闭限制。'
+            .format(float(under_field_limit), bad['origin'],
+                    bad['destination'], bad['length']))
     #
     # Apply validation annotations to the serialised links
     #
@@ -1790,6 +1797,14 @@ def run(portals_text, params, progress=None, outdir=None,
     #
     start_sel = _parse_start_vertices(
         params.get('start_vertices', ''), portals, mode)
+    under_limit = params.get('under_field_limit', 2000)
+    if under_limit is not None:
+        try:
+            under_limit = float(under_limit)
+        except (TypeError, ValueError):
+            raise ValueError('link 长度上限必须是数字，或 0 表示关闭。')
+        if under_limit <= 0:
+            under_limit = None
     #
     # Plan & optimise
     #
@@ -1801,7 +1816,8 @@ def run(portals_text, params, progress=None, outdir=None,
                 field_strategy=strategy,
                 zone_of=zone_of,
                 zone_strict=zone_strict,
-                existing_links=existing_links)
+                existing_links=existing_links,
+                link_limit=under_limit)
 
     def _trial_plan(triple, depth):
         """Build one plan pinned to ``triple``; return it only if valid."""
@@ -1812,7 +1828,8 @@ def run(portals_text, params, progress=None, outdir=None,
                      field_start=[int(g) for g in triple],
                      zone_of=zone_of,
                      zone_strict=zone_strict,
-                     existing_links=existing_links)
+                     existing_links=existing_links,
+                     link_limit=under_limit)
         trial.pinned_start = True
         trial.field_max_depth = depth
         try:
@@ -1843,11 +1860,6 @@ def run(portals_text, params, progress=None, outdir=None,
                     '竹笋层数必须是 3 到 7 之间的整数，或 max（最大）。')
             if not 3 <= layers <= 7:
                 raise ValueError('竹笋层数必须在 3 到 7 之间（或 max）。')
-        under_limit = params.get('under_field_limit', 2000)
-        if under_limit is not None:
-            under_limit = float(under_limit)
-            if under_limit <= 0:
-                under_limit = None
         report(0.08, 'building bamboo (homogeneous fields)')
         t_bam = time.time()
         # 勾选「无时间上限」时，不只是外层 JobManager 不杀任务，竹笋几何
@@ -1892,7 +1904,8 @@ def run(portals_text, params, progress=None, outdir=None,
                          field_start=[int(g) for g in triple],
                          zone_of=zone_of,
                          zone_strict=zone_strict,
-                         existing_links=existing_links)
+                         existing_links=existing_links,
+                         link_limit=under_limit)
             trial.pinned_start = True
             try:
                 graph = Generator(trial).generate(0)
@@ -1990,11 +2003,7 @@ def run(portals_text, params, progress=None, outdir=None,
                 progress=report)
             print('[plan] agent routes done in {0:.1f}s'.format(
                 time.time() - t_route), flush=True)
-    under_field_limit = params.get('under_field_limit', 2000)
-    if under_field_limit is not None:
-        under_field_limit = float(under_field_limit)
-        if under_field_limit <= 0:
-            under_field_limit = None
+    under_field_limit = under_limit
     report(0.96, 'validating plan')
     result = to_dict(plan, warnings, params, started_at,
                      time.time() - start,

@@ -264,7 +264,7 @@ def _dp_levels(left, x, y, n, max_layer, deadline, progress=None):
     return levels, len(levels) - 1
 
 
-def _root_candidates(levels, layer, n, x, y, left, seed,
+def _root_candidates(levels, layer, n, x, y, left, seed, dist=None, limit=None,
                      max_candidates=240):
     """Collect promising root triangles supporting ``layer`` layers."""
     BL = levels[layer]
@@ -293,6 +293,11 @@ def _root_candidates(levels, layer, n, x, y, left, seed,
                 yc = y[c]
                 cross = dx_ab * (yc - ya) - dy_ab * (xc - xa)
                 if abs(cross) <= _EPS:
+                    continue
+                if (dist is not None and
+                        not (_dist_ok(dist, a, b, limit) and
+                             _dist_ok(dist, b, c, limit) and
+                             _dist_ok(dist, c, a, limit))):
                     continue
                 area = abs(cross) * 0.5
                 tri = (a, b, c)
@@ -344,6 +349,12 @@ def _build_tree(points, x, y, left, levels, dist, verts, depth, outer_set,
     if key in failures:
         return None
     a, b, c = verts
+    if (limit is not None and dist is not None and
+            not (_dist_ok(dist, a, b, limit) and
+                 _dist_ok(dist, b, c, limit) and
+                 _dist_ok(dist, c, a, limit))):
+        failures.add(key)
+        return None
     cand = _cand_bits(levels, depth, a, b, c) & _inside_bits(
         left, x, y, a, b, c)
     if not cand:
@@ -362,6 +373,11 @@ def _build_tree(points, x, y, left, levels, dist, verts, depth, outer_set,
         low = bits & -bits
         p = low.bit_length() - 1
         bits ^= low
+        if (limit is not None and dist is not None and
+                not (_dist_ok(dist, p, a, limit) and
+                     _dist_ok(dist, p, b, limit) and
+                     _dist_ok(dist, p, c, limit))):
+            continue
         px, py = x[p], y[p]
         s1 = abs((bx - ax) * (py - ay) - (by - ay) * (px - ax))
         s2 = abs((cx - bx) * (py - by) - (cy - by) * (px - bx))
@@ -516,7 +532,8 @@ def _coarse_portal_reps(x, y, max_reps=160):
 
 
 def _build_tree_heuristic(points, x, y, left, verts, depth, failures,
-                          deadline, state, inside_cache, variant=0, seed=0):
+                          deadline, state, inside_cache, variant=0, seed=0,
+                          dist=None, limit=None):
     """Fast recursive bamboo search without the O(n^3) layer DP.
 
     For large portal sets (hundreds/thousands), the full triple-enumeration
@@ -537,6 +554,12 @@ def _build_tree_heuristic(points, x, y, left, verts, depth, failures,
     if key in failures:
         return None
     a, b, c = verts
+    if (limit is not None and dist is not None and
+            not (_dist_ok(dist, a, b, limit) and
+                 _dist_ok(dist, b, c, limit) and
+                 _dist_ok(dist, c, a, limit))):
+        failures.add(key)
+        return None
     cand = _heuristic_inside(left, x, y, inside_cache, a, b, c)
     if cand.bit_count() < _need_inner(depth):
         failures.add(key)
@@ -550,6 +573,11 @@ def _build_tree_heuristic(points, x, y, left, verts, depth, failures,
         low = bits & -bits
         p = low.bit_length() - 1
         bits ^= low
+        if (limit is not None and dist is not None and
+                not (_dist_ok(dist, p, a, limit) and
+                     _dist_ok(dist, p, b, limit) and
+                     _dist_ok(dist, p, c, limit))):
+            continue
         px, py = x[p], y[p]
         score = _balance_score(x, y, a, b, c, px, py) + (p,)
         items.append((score, p))
@@ -565,7 +593,8 @@ def _build_tree_heuristic(points, x, y, left, verts, depth, failures,
         for child in ((a, b, p), (b, c, p), (c, a, p)):
             node = _build_tree_heuristic(
                 points, x, y, left, child, depth - 1, failures,
-                deadline, state, inside_cache, variant=variant, seed=seed)
+                deadline, state, inside_cache, variant=variant, seed=seed,
+                dist=dist, limit=limit)
             if node is None:
                 ok = False
                 break
@@ -595,7 +624,7 @@ def _largest_triangle_candidate(x, y):
 
 def _heuristic_root_candidates(left, x, y, n, layer, seed,
                                forced_tri=None, fallback_tri=None,
-                               max_candidates=160):
+                               max_candidates=160, dist=None, limit=None):
     """Sample valid-area outer triangles, smallest-area first.
 
     Besides random triples of all portals, a coarse pass samples triples of
@@ -619,6 +648,11 @@ def _heuristic_root_candidates(left, x, y, n, layer, seed,
         cross = ((x[b] - x[a]) * (y[c] - y[a]) -
                  (y[b] - y[a]) * (x[c] - x[a]))
         if abs(cross) <= _EPS:
+            return
+        if (dist is not None and
+                not (_dist_ok(dist, a, b, limit) and
+                     _dist_ok(dist, b, c, limit) and
+                     _dist_ok(dist, c, a, limit))):
             return
         bits = _inside_bits(left, x, y, a, b, c)
         if bits.bit_count() >= need:
@@ -654,6 +688,10 @@ def _plan_bamboo_heuristic(points, x, y, left, dist, layers, forced_tri,
                else list(range(_MAX_LAYER, _MIN_LAYER - 1, -1)))
     fallback_tri = (None if forced_tri is not None
                     else _largest_triangle_candidate(x, y))
+    if (fallback_tri is not None and limit is not None and
+            not all(_dist_ok(dist, fallback_tri[i], fallback_tri[(i + 1) % 3],
+                             limit) for i in range(3))):
+        fallback_tri = None
     t_start = time.time()
     total_span = max(1.0, deadline - t_start)
     state = {'calls': 0, 'tick': None}
@@ -666,7 +704,7 @@ def _plan_bamboo_heuristic(points, x, y, left, dist, layers, forced_tri,
             root = _build_tree_heuristic(
                 points, x, y, left, tri, target, failures,
                 root_deadline, state, inside_cache,
-                variant=variant, seed=seed)
+                variant=variant, seed=seed, dist=dist, limit=limit)
         except TimeoutError:
             return None
         if root is None:
@@ -714,7 +752,8 @@ def _plan_bamboo_heuristic(points, x, y, left, dist, layers, forced_tri,
                 tuple(fallback_tri), fb_deadline, inside_cache, target)
         cands = _heuristic_root_candidates(
             left, x, y, len(points), target, seed,
-            forced_tri=forced_tri, fallback_tri=None)
+            forced_tri=forced_tri, fallback_tri=None,
+            dist=dist, limit=limit)
         if existing_keys:
             def _score(tri):
                 return sum(
@@ -976,6 +1015,13 @@ def _build_plan_info(points, dist, root, outer_tri, outer_set, limit,
             })
 
     split(root, root_bnd)
+    if limit is not None:
+        for u, v in edges:
+            if not _dist_ok(dist, u, v, limit):
+                raise _OrientFailed(
+                    '竹笋 link 长度超过硬性上限 {0:g} m（portal {1}–{2} 为 '
+                    '{3} m）；请提高上限、增加范围内 portal 或调整外层顶点。'
+                    .format(float(limit), u, v, int(dist[u][v])))
     oriented = _orient_edges(points, edges, outer_set, out_limit, limit, dist,
                              existing_dirs=existing_dirs,
                              existing_out=existing_out)
@@ -1031,7 +1077,7 @@ def _find_plan_for_layer(points, x, y, left, levels, dist, layer, outer_limit,
         candidates = [tuple(forced_tri)]
     else:
         candidates = _root_candidates(levels, layer, len(points), x, y, left,
-                                      seed)
+                                      seed, dist=dist, limit=outer_limit)
     if not candidates:
         return None
     candidates = _variant_root_order(candidates, variant, seed)
@@ -1130,6 +1176,17 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
         if abs(cross) <= _EPS:
             raise BambooError('指定的三个外层顶点共线，无法构成三角形。')
         forced_tri = tri
+        if limit is not None:
+            bad = [(u, v, float(dist[u][v]))
+                   for u, v in ((tri[0], tri[1]), (tri[1], tri[2]),
+                                (tri[2], tri[0]))
+                   if not _dist_ok(dist, u, v, limit)]
+            if bad:
+                u, v, length = bad[0]
+                raise BambooError(
+                    '指定的外层三角形中 portal {0}–{1} 的 link 长 {2:.0f} m，'
+                    '超过硬性上限 {3:g} m；请更换外层顶点或提高上限。'
+                    .format(u, v, length, float(limit)))
     left = None
     try:
         _emit_progress(progress, 0.10, '竹笋：计算几何关系')
@@ -1208,7 +1265,7 @@ def plan_bamboo(portals_gno, portals, layers, sbul=None,
         if info is not None:
             return info
     raise BambooError(
-        '在 {0}内没有找到满足层数/出度限制的竹笋方案'
+        '在 {0}内没有找到满足层数/出度/硬性 link 长度上限的竹笋方案'
         '（请求 {1}）。'.format(time_label,
                                  layers if explicit is None
                                  else '{0} 层'.format(explicit)))

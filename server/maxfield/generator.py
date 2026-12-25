@@ -192,6 +192,22 @@ class Generator:
             graph.graph['_reject'] = 'no-solution'
             return graph
         #
+        # Hard maximum link length: every new link in the completed plan
+        # must stay within the configured limit, otherwise the whole
+        # solution is invalid and discarded by the optimizer.
+        #
+        link_limit = getattr(self.plan, 'link_limit', None)
+        if link_limit is not None:
+            for u, v in graph.edges:
+                if graph.edges[u, v].get('existing'):
+                    continue
+                if int(self.plan.portals_dists[u, v]) > link_limit + 1e-6:
+                    graph.ap = -1
+                    graph.length = np.inf
+                    graph.max_keys = np.inf
+                    graph.graph['_reject'] = 'link_too_long'
+                    return graph
+        #
         # Reject plans that would require crossing links.  Ingress
         # forbids link crossings, and the classical Maxfield
         # decomposition is not guaranteed to be planar for heavily

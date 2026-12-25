@@ -115,10 +115,10 @@ link 按 0,1,2,0,1,2… 轮流分给各探员（**不是**把路线切成 N 段�
 
 生成后只做**检测、不修改方案**：
 
-- **面下方 link 长度**：一个 portal 已经在某个 field 里面时，从这里抛出的 link 有长度上限；
-  超限的 link 在 JSON 里 `violation=true`，地图上画成红色虚线。
-  历史上这条规则变过：2022-04 起上限 500 m，2024-01-18 起放宽到 2000 m。
-  UI 默认 2000 m，可选 500 m（旧规则）或关闭检测。
+- **link 长度上限（硬性）**：任意两个 portal 之间的 link（包括已有 link、竹笋/完美多重以及
+  普通方案）都不能超过上限；超过上限的候选在构建时直接剪枝/淘汰，最终校验再兜底，
+  整个方案无效。历史上这条规则变过：2022-04 起上限 500 m，2024-01-18 起放宽到 2000 m。
+  UI 默认 2000 m，可选 500 m（旧规则）或 0 关闭限制。
 - **link 交叉**：任意两条 link 是否在内部相交（共享端点不算）。
   生成器会在每个候选方案构建完成后统计交叉；**只要存在一条交叉 link，该方案整体丢弃、
   重新采样**。原因：maxfield 的经典分解只保证“按顶点集合递归铺场”，深层嵌套时跨兄弟场的
@@ -225,7 +225,7 @@ docker run -d -p 8000:8000 -v maxfield-data:/app/data ingress-maxfield
   "num_cpus": 1,                 // 并行进程数（1 = 单进程；填核数可加速）
   "max_route_solutions": 1000,   // 路由搜索解数
   "max_route_runtime": 60,       // 路由搜索时限（秒）
-  "under_field_limit": 2000,     // 面下方 link 长度上限（米，0=关闭检测）
+"under_field_limit": 2000,     // link 长度硬性上限（米，所有 link 生效；0=关闭限制）
   "mode": "maximize",            // maximize / single / dual / triple / bamboo
   "layers": 3,                   // 仅 bamboo：竹笋层数 3–7 或 "max"
   "bamboo_time_limit": 120,      // 仅 bamboo：几何求解时限（秒）；0 = 不设时间上限
@@ -306,7 +306,7 @@ pip install httpx2   # starlette 1.10 的 TestClient 依赖 httpx2
 | 单顶点多重 | 分裂点从「距三角形一个顶点最近的 3 个内部 portal」中随机选 | 嵌套 field 沿该顶点共享顶点，形成顶点链 |
 | 双顶点多重 | 分裂点从「距对边中点最近的 3 个内部 portal」中随机选 | 子 field 共享一条边，形成边链（双层嵌套） |
 | 三顶点多重 | 分裂点从「距质心最近的 3 个内部 portal」中随机选 | 三层近似同构，嵌套方向居中 |
-| 竹笋（完全多重） | 递归中心点细分（HCF，参考 Konano/Ingress-Field-Design） | 外层三角形内均匀覆盖 N 层 field（N=3–7 或 max）；按 40 出度与 2km under-field 规则定向，并通过施工顺序让 field 下 link 为 0 |
+| 竹笋（完全多重） | 递归中心点细分（HCF，参考 Konano/Ingress-Field-Design） | 外层三角形内均匀覆盖 N 层 field（N=3–7 或 max）；按 40 出度与硬性 link 长度上限定向，并通过施工顺序让 field 下 link 为 0 |
 
 > 单/双/三顶点模式取「最近 3 个之一随机」而不是固定取最近的一个：固定选择在高密度
 > Po 群（如 60 个随机点）下会因个别 splitter 收尾冲突触发大量全量重建，实测 dual 模式
@@ -474,8 +474,9 @@ export MAXFIELD_LLM_TIMEOUT="30"                              # 可选，秒
 也不会上传任何数据），完成后自动下载 `maxfield_steps_*.gif`。任务完成或打开历史任务后
 都可以重新生成，不会触发重新计算。注意：
 
-- 底图瓦片是跨域图片，画到 canvas 上会让画布永久被污染（读取像素会抛
-  `security error`），因此导出的 GIF 以网格为底、只含几何与标注，不含 OSM 底图；
+- 导出时会用 `crossOrigin="anonymous"` 预载当前视口的 OSM 官方瓦片，GIF 因此带底图，
+  并在右下角烧入 `© OpenStreetMap contributors` 署名；如果瓦片预载失败（离线或网络慢），
+  自动退回以网格为底；
 - 帧数超过总步数时自动按全部步骤各出一帧，低于总步数时按施工顺序等间隔抽样。
 
 ## 15. 区域约束（允许串区 / 禁止串区）

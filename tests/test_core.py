@@ -629,12 +629,57 @@ class PlanBuildTest(unittest.TestCase):
         validation = result['validation']
         self.assertEqual(validation['under_field_limit'], 500)
         for info in validation['links']:
-            expected = (info['under_field'] and
-                        info['length'] > 500)
-            self.assertEqual(info['violation'], expected)
-        for info in result['links']:
-            if info['violation']:
-                self.assertIsNotNone(info['covered_by'])
+            self.assertLessEqual(info['length'], 500)
+            self.assertFalse(info['violation'])
+        self.assertEqual(validation['violations'], [])
+
+    def test_hard_link_limit_rejects_impossible_plan(self):
+        params = {
+            'num_agents': 1,
+            'num_field_iterations': 5,
+            'num_cpus': 1,
+            'output_csv': False,
+            'images': False,
+            'step_plots': False,
+            'under_field_limit': 10,
+        }
+        with self.assertRaises(RuntimeError) as ctx:
+            run(self.text, params)
+        self.assertIn('Hard link length limit is 10 m',
+                      str(ctx.exception))
+
+    def test_existing_link_over_hard_limit_is_rejected(self):
+        params = {
+            'num_agents': 1,
+            'num_field_iterations': 5,
+            'num_cpus': 1,
+            'output_csv': False,
+            'images': False,
+            'step_plots': False,
+            'under_field_limit': 10,
+            'existing_links': [[0, 2]],
+        }
+        with self.assertRaises(ValueError) as ctx:
+            run(self.text, params)
+        self.assertIn('existing link', str(ctx.exception).lower())
+        self.assertIn('hard link limit', str(ctx.exception).lower())
+
+    def test_bamboo_forced_triangle_over_hard_limit_is_rejected(self):
+        params = {
+            'mode': 'bamboo',
+            'layers': 3,
+            'num_agents': 1,
+            'num_cpus': 1,
+            'output_csv': False,
+            'images': False,
+            'step_plots': False,
+            'bamboo_time_limit': 10,
+            'start_vertices': 'P0, P1, P2',
+            'under_field_limit': 500,
+        }
+        with self.assertRaises(ValueError) as ctx:
+            run(self._bamboo_text(3), params)
+        self.assertIn('超过硬性上限', str(ctx.exception))
 
 
     def test_guid_name_lat_lon_without_header(self):

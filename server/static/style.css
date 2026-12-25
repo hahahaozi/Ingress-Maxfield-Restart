@@ -1526,3 +1526,44 @@ textarea#zones-blocked:focus {
 [data-theme="light"] .sol-btn.active { color: #4c1d95; border-color: #7c5cff; background: rgba(124, 92, 255, .14); }
 .report-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .report-row #report-status { min-width: 0; overflow-wrap: anywhere; }
+
+/* 复选框统一自绘：浅色/深色主题下未选中与选中态都保持清晰对比（含「生成分帧图」等选项） */
+[data-theme="light"] { color-scheme: light; }
+[data-theme="dark"] { color-scheme: dark; }
+.params label.check input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  padding: 0;
+  border: 1.5px solid #7b849c;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  position: relative;
+}
+[data-theme="light"] .params label.check input[type="checkbox"] {
+  border-color: #475569;
+  background: #ffffff;
+}
+[data-theme="dark"] .params label.check input[type="checkbox"] {
+  border-color: #aab3cc;
+  background: #0d1020;
+}
+.params label.check input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.params label.check input[type="checkbox"]:checked::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid #ffffff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
