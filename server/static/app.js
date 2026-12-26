@@ -362,7 +362,7 @@
 
   // ---------------------------------------------------------------------------
   // 纯前端 GIF 编码（GIF89a + LZW）：把步骤帧直接编码成 GIF，不依赖后端/外部库
-  // 调色板：6×6×6 = 216 色 web-safe，索引 = r6*36 + g6*6 + b6
+  // 调色板：中位切分自适应 256 色（比固定 6×6×6 web-safe 更保留地图细节）
   // ---------------------------------------------------------------------------
   function lzwEncode(pixels, minCodeSize) {
     const clear = 1 << minCodeSize;
@@ -413,23 +413,117 @@
 
   const gifU16 = (arr, v) => { arr.push(v & 255, (v >> 8) & 255); };
 
-  function buildGif(width, height, frames, delayCs) {
+  // 从 RGB 像素采样（Uint8Array/Array，3 字节一个像素）统计颜色并做中位切分，
+  // 返回 256 色全局调色板（768 字节，调色板不足 256 色时用最后一色补齐）。
+  function adaptivePalette(samples) {
+    const hist = new Map();
+    for (let i = 0; i + 2 < samples.length; i += 3) {
+      const r = samples[i];
+      const g = samples[i + 1];
+      const b = samples[i + 2];
+      const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+      let e = hist.get(key);
+      if (!e) { e = { n: 0, r: 0, g: 0, b: 0 }; hist.set(key, e); }
+      e.n += 1; e.r += r; e.g += g; e.b += b;
+    }
+    const entries = Array.from(hist.values());
+    if (!entries.length) return new Uint8Array(768);
+    const makeBox = (items) => {
+      let n = 0; let sr = 0; let sg = 0; let sb = 0;
+      let minR = 255; let maxR = 0; let minG = 255; let maxG = 0; let minB = 255; let maxB = 0;
+      for (const e of items) {
+        n += e.n; sr += e.r; sg += e.g; sb += e.b;
+        const r = e.r / e.n; const g = e.g / e.n; const b = e.b / e.n;
+        if (r < minR) minR = r; if (r > maxR) maxR = r;
+        if (g < minG) minG = g; if (g > maxG) maxG = g;
+        if (b < minB) minB = b; if (b > maxB) maxB = b;
+      }
+      const ranges = [maxR - minR, maxG - minG, maxB - minB];
+      const axes = [0, 1, 2].sort((a, c) => ranges[c] - ranges[a]);
+      return { items, n, sr, sg, sb, axis: axes[0], range: ranges[axes[0]] };
+    };
+    const boxes = [makeBox(entries)];
+    while (boxes.length < 256) {
+      let bi = -1; let best = -1;
+      boxes.forEach((b, i) => {
+        if (b.items.length < 2) return;
+        const score = b.range * Math.sqrt(b.n);
+        if (score > best) { best = score; bi = i; }
+      });
+      if (bi < 0) break;
+      const box = boxes[bi];
+      const axis = box.axis;
+      box.items.sort((a, c) => {
+        const va = axis === 0 ? a.r / a.n : axis === 1 ? a.g / a.n : a.b / a.n;
+        const vc = axis === 0 ? c.r / c.n : axis === 1 ? c.g / c.n : c.b / c.n;
+        return va - vc;
+      });
+      const half = box.n / 2;
+      let acc = 0; let cut = 0;
+      for (let i = 0; i < box.items.length; i += 1) {
+        acc += box.items[i].n; cut = i + 1;
+        if (acc >= half) break;
+      }
+      if (cut <= 0 || cut >= box.items.length) cut = Math.floor(box.items.length / 2);
+      boxes.splice(bi, 1, makeBox(box.items.slice(0, cut)), makeBox(box.items.slice(cut)));
+    }
+    const pal = new Uint8Array(768);
+    boxes.forEach((b, i) => {
+      pal[i * 3] = Math.round(b.sr / b.n);
+      pal[i * 3 + 1] = Math.round(b.sg / b.n);
+      pal[i * 3 + 2] = Math.round(b.sb / b.n);
+    });
+    for (let i = boxes.length; i < 256; i += 1) {
+      const src = (boxes.length - 1) * 3;
+      pal[i * 3] = pal[src]; pal[i * 3 + 1] = pal[src + 1]; pal[i * 3 + 2] = pal[src + 2];
+    }
+    return pal;
+  }
+
+  // 32×32×32 颜色查表（5 bit/通道）→ 最近调色板索引，逐像素 O(1) 量化。
+  function paletteLookup(pal) {
+    const lut = new Uint8Array(32768);
+    for (let key = 0; key < 32768; key += 1) {
+      const r = ((key >> 10) & 31) * 8 + 4;
+      const g = ((key >> 5) & 31) * 8 + 4;
+      const b = (key & 31) * 8 + 4;
+      let best = 0; let bestD = Infinity;
+      for (let c = 0; c < 256; c += 1) {
+        const dr = r - pal[c * 3];
+        const dg = g - pal[c * 3 + 1];
+        const db = b - pal[c * 3 + 2];
+        const d = dr * dr + dg * dg + db * db;
+        if (d < bestD) { bestD = d; best = c; if (!d) break; }
+      }
+      lut[key] = best;
+    }
+    return lut;
+  }
+
+  function buildGif(width, height, frames, delayCs, palette) {
     const b = [];
     'GIF89a'.split('').forEach((c) => b.push(c.charCodeAt(0)));
     gifU16(b, width);
     gifU16(b, height);
     b.push(0xF7, 0, 0); // 全局色表 256 色
+    const pal = palette || (() => {
+      const p = new Uint8Array(768);
+      for (let i = 0; i < 256; i += 1) {
+        const r6 = Math.floor(i / 36);
+        const g6 = Math.floor((i % 36) / 6);
+        const b6 = i % 6;
+        p[i * 3] = r6 * 51; p[i * 3 + 1] = g6 * 51; p[i * 3 + 2] = b6 * 51;
+      }
+      return p;
+    })();
     for (let i = 0; i < 256; i += 1) {
-      const r6 = Math.floor(i / 36);
-      const g6 = Math.floor((i % 36) / 6);
-      const b6 = i % 6;
-      b.push(r6 * 51, g6 * 51, b6 * 51);
+      b.push(pal[i * 3], pal[i * 3 + 1], pal[i * 3 + 2]);
     }
     b.push(0x21, 0xFF, 0x0B);
     'NETSCAPE2.0'.split('').forEach((c) => b.push(c.charCodeAt(0)));
     b.push(0x03, 0x01, 0x00, 0x00, 0x00); // 无限循环
     frames.forEach((indices) => {
-      b.push(0x21, 0xF9, 0x04, 0x08 | 0x04, delayCs & 255, (delayCs >> 8) & 255, 0, 0);
+      b.push(0x21, 0xF9, 0x04, 0x04, delayCs & 255, (delayCs >> 8) & 255, 0, 0);
       b.push(0x2C);
       gifU16(b, 0); gifU16(b, 0); gifU16(b, width); gifU16(b, height);
       b.push(0x00);
@@ -499,6 +593,8 @@
       this.dirty = true;
       this.w = 1;
       this.h = 1;
+      this.forcedTileZoom = null;
+      this.exporting = false;
       this.hover = null;
       this.drag = null;
       this.moved = false;
@@ -1180,6 +1276,7 @@
     }
 
     tileZoom() {
+      if (this.forcedTileZoom != null) return this.forcedTileZoom;
       // 屏幕上一个瓦片约 256px：k * 256 * 2^(planeZoom - z) ≈ 256
       const z = this.planeZoom + Math.log2(Math.max(this.view.k, 1e-6));
       return clamp(Math.round(z), 2, 19);
@@ -1296,7 +1393,9 @@
 
     // -------------------------------------------------------------- drawing
     loop() {
-      if (this.dirty) {
+      // 导出 GIF 期间地图暂时借用 this.ctx 画到离屏画布，动画循环不能同时重绘，
+      // 否则会在瓦片预加载完成前用普通 <img> 瓦片污染导出画布。
+      if (this.dirty && !this.exporting) {
         this.dirty = false;
         this.draw();
       }
@@ -1814,21 +1913,35 @@
       if (!result || !this.stepTotal()) throw new Error('没有可导出的步骤数据');
       const total = this.stepTotal();
       const framesWanted = clamp(parseInt(opts.frames, 10) || 120, 10, 400);
-      const width = clamp(parseInt(opts.width, 10) || 480, 200, 1200);
+      const width = clamp(parseInt(opts.width, 10) || 640, 200, 1200);
       const delay = clamp(parseInt(opts.delay, 10) || 400, 100, 2000);
       const count = Math.min(framesWanted, total);
       const indices = [];
       for (let i = 0; i < count; i += 1) {
         indices.push(Math.round(i * (total - 1) / Math.max(1, count - 1)));
       }
-      const saved = { on: this.step.on, i: this.step.i, tiles: this.layers.tiles };
+      const saved = {
+        on: this.step.on,
+        i: this.step.i,
+        tiles: this.layers.tiles,
+        dpr: this.dpr,
+        cx: this.view.cx,
+        cy: this.view.cy,
+        k: this.view.k,
+      };
       const savedTileState = {
         provider: this.tileProvider,
         cache: this.tileCache,
         tilesOff: this.tilesOff,
       };
+      const savedExporting = this.exporting;
+      const savedCtx = this.ctx;
+      this.exporting = true;
+      try {
       this.stopStepPlay();
       this.step.on = true;
+      // 导出前把整张方案自动缩放到视口内，避免当前缩放/平移导致画面被裁掉。
+      this.fit();
       // 导出时换一块干净画布，并改用 CORS 方式加载的 OSM 官方底图瓦片：
       // 普通 <img> 瓦片跨域会污染 canvas，导致 getImageData 抛 SecurityError。
       this.tileProvider = 0;
@@ -1836,21 +1949,30 @@
       this.layers.tiles = true;
       const exportCache = new Map();
       this.tileCache = exportCache;
+      const scale = width / Math.max(1, this.w);
+      const height = Math.max(120, Math.round(this.h * scale));
       const exportCanvas = document.createElement('canvas');
-      exportCanvas.width = this.canvas.width;
-      exportCanvas.height = this.canvas.height;
-      const savedCtx = this.ctx;
+      exportCanvas.width = width;
+      exportCanvas.height = height;
       this.ctx = exportCanvas.getContext('2d', { willReadFrequently: true });
-      const height = Math.max(120, Math.round(this.h * width / Math.max(1, this.w)));
-      const tmp = document.createElement('canvas');
-      tmp.width = width;
-      tmp.height = height;
-      const tctx = tmp.getContext('2d', { willReadFrequently: true });
+      // 矢量层按输出像素 1:1 渲染（不再先画在小画布再放大），文字/线条更清晰。
+      this.dpr = scale;
+        // 底图比屏幕瓦片至少高一级（2× 像素密度），避免放大后糊成一片；
+        // 同时保证导出瓦片 URL 不与屏幕上普通 <img> 加载的瓦片相同，避免
+        // 浏览器把非 CORS 缓存图复用到 CORS 请求上导致 canvas 被污染。
+        const screenTileZ = this.tileZoom();
+        const baseRaw = this.planeZoom + Math.log2(Math.max(this.view.k, 1e-6));
+        this.forcedTileZoom = clamp(
+          Math.max(
+            screenTileZ + 1,
+            Math.round(baseRaw + Math.log2(Math.max(scale, 0.1))) + 1,
+          ), 2, 19,
+        );
       // 预载当前视口的 OSM 官方瓦片（crossOrigin=anonymous，服务器返回 ACAO:*）。
       // 失败/超时的瓦片也写入 exportCache（naturalWidth=0 会被 drawTiles 跳过），
       // 避免 drawTiles 为缺失的瓦片再创建不带 CORS 的 <img>。
       if (this.portals.length) {
-        const z = this.tileZoom();
+        const z = this.forcedTileZoom;
         const size = Math.pow(2, z);
         const latToTileY = (lat) => this.mercY(lat, z) / 256;
         const lonToTileX = (lon) => (lon + 180) / 360 * size;
@@ -1862,8 +1984,9 @@
         const x1 = Math.floor(lonToTileX(ll1.lon));
         const y0 = Math.floor(latToTileY(ll0.lat));
         const y1 = Math.floor(latToTileY(ll1.lat));
-        const jobs = [];
-        const loadTile = (tx, ty) => new Promise((resolve) => {
+          const jobs = [];
+          const bust = this.forcedTileZoom === screenTileZ ? '?maxfield-gif=1' : '';
+          const loadTile = (tx, ty) => new Promise((resolve) => {
           const key = '0/' + z + '/' + tx + '/' + ty;
           const img = new Image();
           img.crossOrigin = 'anonymous';
@@ -1877,7 +2000,7 @@
           img.onload = finish;
           img.onerror = finish;
           setTimeout(finish, 8000);
-          img.src = `https://tile.openstreetmap.org/${z}/${tx}/${ty}.png`;
+            img.src = `https://tile.openstreetmap.org/${z}/${tx}/${ty}.png${bust}`;
         });
         for (let tx = x0; tx <= x1; tx += 1) {
           if (tx < 0 || tx >= size) continue;
@@ -1889,40 +2012,70 @@
         if (jobs.length) await Promise.all(jobs);
       }
       const hasTiles = Array.from(exportCache.values()).some((im) => im && im.naturalWidth > 0);
+      const drawAttr = () => {
+        if (!hasTiles) return;
+        // OSM 要求署名：把署名直接烧进 GIF 每帧右下角（像素坐标）。
+        const ctx = this.ctx;
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        const attr = '© OpenStreetMap contributors';
+        const fs = Math.max(9, Math.round(width / 80));
+        ctx.font = `${fs}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+        const tw = ctx.measureText(attr).width;
+        const x = Math.max(2, width - tw - 7);
+        const y = height - fs - 4;
+        ctx.fillStyle = 'rgba(255,255,255,0.78)';
+        ctx.fillRect(x - 2, y - 1, tw + 5, fs + 3);
+        ctx.fillStyle = '#1d2232';
+        ctx.fillText(attr, x, y + fs - 1);
+        ctx.restore();
+      };
+      // 取几张代表帧（首/中/尾）采样颜色，生成自适应调色板；避免只从一张帧
+      // 取色丢掉施工过程中高亮/不同步骤的颜色。
+      const samplePts = [];
+      const totalPx = width * height;
+      const stepPx = Math.max(1, Math.ceil((totalPx * 5) / 90000));
+      const seen = new Set();
+      const paletteFrames = [0, 0.25, 0.5, 0.75, 1].map((f) => Math.min(count - 1, Math.round(f * (count - 1))));
+      for (const si of paletteFrames) {
+        if (seen.has(si)) continue;
+        seen.add(si);
+        this.step.i = indices[si];
+        this.draw();
+        drawAttr();
+        const img = this.ctx.getImageData(0, 0, width, height).data;
+        for (let p = 0; p < totalPx; p += stepPx) {
+          const q = p * 4;
+          samplePts.push(img[q], img[q + 1], img[q + 2]);
+        }
+      }
+      const palette = adaptivePalette(samplePts);
+      const lut = paletteLookup(palette);
       const frames = [];
-      try {
         for (let n = 0; n < indices.length; n += 1) {
           this.step.i = indices[n];
           this.draw();
-          tctx.drawImage(exportCanvas, 0, 0, width, height);
-          if (hasTiles) {
-            // OSM 要求署名：把署名直接烧进 GIF 每帧右下角
-            const attr = '© OpenStreetMap contributors';
-            const fs = Math.max(9, Math.round(width / 80));
-            tctx.font = `${fs}px system-ui, -apple-system, "Segoe UI", sans-serif`;
-            const tw = tctx.measureText(attr).width;
-            const x = Math.max(2, width - tw - 7);
-            const y = height - fs - 4;
-            tctx.fillStyle = 'rgba(255,255,255,0.78)';
-            tctx.fillRect(x - 2, y - 1, tw + 5, fs + 3);
-            tctx.fillStyle = '#1d2232';
-            tctx.fillText(attr, x, y + fs - 1);
-          }
-          const img = tctx.getImageData(0, 0, width, height).data;
+          drawAttr();
+          const img = this.ctx.getImageData(0, 0, width, height).data;
           const idx = new Uint8Array(width * height);
           for (let p = 0, q = 0; p < idx.length; p += 1, q += 4) {
-            const r6 = Math.round(img[q] / 51);
-            const g6 = Math.round(img[q + 1] / 51);
-            const b6 = Math.round(img[q + 2] / 51);
-            idx[p] = r6 * 36 + g6 * 6 + b6;
+            const key = ((img[q] >> 3) << 10) | ((img[q + 1] >> 3) << 5) | (img[q + 2] >> 3);
+            idx[p] = lut[key];
           }
           frames.push(idx);
           if (progress) progress((n + 1) / indices.length);
           // 让出主线程，避免长任务卡死
           await new Promise((resolve) => setTimeout(resolve, 0));
         }
+      return buildGif(width, height, frames, Math.max(2, Math.round(delay / 10)), palette);
       } finally {
         this.ctx = savedCtx;
+        this.dpr = saved.dpr;
+        this.forcedTileZoom = null;
+        this.exporting = savedExporting;
+        this.view.cx = saved.cx;
+        this.view.cy = saved.cy;
+        this.view.k = saved.k;
         this.step.on = saved.on;
         this.step.i = saved.i;
         this.layers.tiles = saved.tiles;
@@ -1932,7 +2085,6 @@
         this.updateAttribution();
         this.dirty = true;
       }
-      return buildGif(width, height, frames, Math.max(2, Math.round(delay / 10)));
     }
 
     toggleSelected(p) {
