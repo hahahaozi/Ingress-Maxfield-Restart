@@ -43,6 +43,48 @@ examples/                # 上游示例（Charlottesville, VA 的 18 个 portal�
 tests/test_core.py       # 离线单测（解析、计划、JSON、校验）
 ```
 
+### 如何运行（快速开始）
+
+环境要求：Python 3.12+（本项目实测 3.13 正常），或直接使用 Docker。
+
+**本地运行（Windows / Linux / macOS）**
+
+```bash
+python -m venv .venv
+# Linux / macOS:
+source .venv/bin/activate
+# Windows PowerShell:
+# .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+python serve.py
+```
+
+也可以不激活虚拟环境，Windows 直接运行：
+
+```powershell
+.\.venv\Scripts\python.exe serve.py
+```
+
+默认监听 `0.0.0.0:8000`。启动后浏览器打开 `http://localhost:8000`。要换端口：
+
+```bash
+# Linux / macOS
+PORT=8010 python serve.py
+
+# Windows PowerShell
+$env:PORT=8010; .\.venv\Scripts\python.exe serve.py
+```
+
+**Docker 运行**
+
+```bash
+docker compose up -d --build
+```
+
+同样打开 `http://localhost:8000`。任务与输出文件写在 `./data/`（Docker 下是数据卷），
+首次部署后只需粘贴 portal 列表并点击「开始计算」。前端没有登录鉴权，放到公网前请加
+Nginx Basic Auth / Cloudflare Access 等保护；完整环境变量与部署说明见第 4、5 节。
+
 ---
 
 ## 2. 算法逻辑（从 portal 到施工计划）
