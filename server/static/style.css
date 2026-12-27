@@ -1520,7 +1520,7 @@ textarea#zones-blocked:focus {
 .solution-bar[hidden] { display: none; }
 .solution-bar .sol-title { color: var(--muted); font-size: 12px; margin-right: 4px; }
 .sol-btn {
-  border: 1px solid var(--line2);
+  border: 1px solid var(--line);
   background: transparent;
   color: var(--muted);
   border-radius: 999px;
@@ -1547,7 +1547,7 @@ textarea#zones-blocked:focus {
   width: 64px;
   min-width: 52px;
   padding: 3px 6px;
-  border: 1px solid var(--line2);
+  border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--bg);
   color: var(--text);
@@ -1555,6 +1555,27 @@ textarea#zones-blocked:focus {
   text-align: center;
 }
 .key-have-input:focus { outline: none; border-color: var(--accent); }
+
+/* Key tables: compact fixed layout, long portal names wrap, no horizontal scroll */
+.table-wrap { overflow-x: auto; }
+.key-table { table-layout: fixed; width: 100%; font-size: 12px; }
+.key-table th, .key-table td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 5px 4px;
+  vertical-align: middle;
+}
+.key-table th { white-space: nowrap; font-size: 11.5px; }
+.key-table col.c-num { width: 46px; }
+.key-table col.c-have { width: 58px; }
+.key-table col.c-rem { width: 46px; }
+.key-table th:nth-child(n+2), .key-table td:nth-child(n+2) { text-align: center; }
+.key-table .key-have-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 3px 2px;
+}
 
 /* 绘制模式光标与步骤探员选择 */
 .map-canvas.drawing { cursor: crosshair; }

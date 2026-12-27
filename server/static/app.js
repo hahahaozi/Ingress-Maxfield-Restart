@@ -4507,17 +4507,27 @@
       pane.innerHTML += `<p class="muted small" style="margin-top:12px">✔ 没有 link 违反「Field 下 Link 上限」（${fmtMeters(result.meta.params.under_field_limit || 0)}；0 = 未检测）。</p>`;
     }
 
-    // key summary
-    pane.innerHTML += `<h3 class="block">按 portal 的 key 需求（缺口）</h3>`;
-    const need = result.key_prep.filter((k) => k.remaining > 0)
-      .sort((a, b) => b.remaining - a.remaining);
+    // key summary（与「钥匙与准备」共用 state.keyHave，两边联动）
+    pane.innerHTML += `<div id="key-summary">${keySummaryHtml(result)}</div>`;
+    bindKeyHaveInputs($('#key-summary'));
+  }
+
+  function keySummaryHtml(result) {
+    const need = result.key_prep.map((k) => ({
+      k, have: keyHaveOf(k), rem: keyRemainingOf(k),
+    })).filter((it) => it.rem > 0).sort((a, b) => b.rem - a.rem);
+    let html = `<h3 class="block">按 portal 的 key 需求（缺口）</h3>`;
     if (!need.length) {
-      pane.innerHTML += `<p class="muted small">现有 key 已足够，无需额外准备。</p>`;
-    } else {
-      pane.innerHTML += `<table class="grid"><thead><tr><th>portal</th><th>需要</th><th>现有</th><th>待准备</th></tr></thead><tbody>
-        ${need.map((k) => `<tr><td>${esc(k.name)}</td><td>${fmtInt(k.needed)}</td><td>${fmtInt(k.have)}</td><td style="color:var(--warn)">${fmtInt(k.remaining)}</td></tr>`).join('')}
-      </tbody></table>`;
+      return html + `<p class="muted small">现有 key 已足够，无需额外准备。</p>`;
     }
+    html += `<div class="table-wrap"><table class="grid key-table key-table-gap">
+      <colgroup><col><col class="c-num"><col class="c-have"><col class="c-rem"></colgroup>
+      <thead><tr><th>po名</th><th>需要</th><th>现有</th><th>待准备</th></tr></thead><tbody>
+      ${need.map(({ k, have, rem }) => `<tr><td>${esc(k.name)}</td><td>${fmtInt(k.needed)}</td>
+        <td><input type="number" class="key-have-input" data-portal="${esc(k.name)}" min="0" step="1" value="${esc(String(have))}" title="可手动输入现有 key（与「钥匙与准备」联动，仅本地显示）"></td>
+        <td style="color:var(--warn)">${fmtInt(rem)}</td></tr>`).join('')}
+      </tbody></table></div>`;
+    return html;
   }
 
   // ------------------------------------------------------------------ render: route
@@ -4578,6 +4588,36 @@
     return k.more_keys ? 0 : Math.max(0, k.needed - keyHaveOf(k));
   }
 
+  function bindKeyHaveInputs(root) {
+    $$('.key-have-input', root).forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const name = inp.dataset.portal || '';
+        const raw = String(inp.value || '').trim();
+        if (raw === '') delete state.keyHave[name];
+        else {
+          const v = Number(raw);
+          if (Number.isFinite(v)) state.keyHave[name] = Math.max(0, Math.round(v));
+        }
+        try { localStorage.setItem('maxfield.keyHave', JSON.stringify(state.keyHave)); } catch (e) { /* ignore */ }
+        syncKeyViews();
+      });
+    });
+  }
+
+  function syncKeyViews() {
+    const result = state.result;
+    if (!result) return;
+    const summary = $('#key-summary');
+    if (summary) {
+      summary.innerHTML = keySummaryHtml(result);
+      bindKeyHaveInputs(summary);
+    }
+    const pane = $('#tab-keys');
+    const top = pane ? pane.scrollTop : 0;
+    renderKeys(result);
+    if (pane) pane.scrollTop = top;
+  }
+
   function renderKeys(result) {
     const pane = $('#tab-keys');
     const nameOf = (i) => (result.portals[i] && result.portals[i].name) || ('#' + i);
@@ -4618,7 +4658,7 @@
         const n = m.get(k.portal) || 0;
         return `<td class="${n ? 'k-keys' : 'muted'}">${n ? fmtInt(n) : '—'}</td>`;
       }).join('');
-      return `<tr><td>${esc(k.name)}</td><td class="${k.more_keys ? 'k-keys' : 'muted'}">${k.more_keys ? 'MoreKeys' : '—'}</td>`
+      return `<tr><td>${esc(k.name)}</td>`
         + `<td class="${k.sbul_used ? 'k-keys' : 'muted'}" title="出度 ${k.out_degree || 0}：${k.sbul_used ? `需 ${k.sbul_used} 个 SBUL` : '8 出度内，不需要 SBUL'}">${fmtInt(k.sbul_used || 0)}</td>`
         + `<td>${fmtInt(k.needed)}</td>`
         + `<td><input type="number" class="key-have-input" data-portal="${esc(k.name)}" min="0" step="1" value="${esc(String(have))}" title="可手动输入现有 key（仅本地显示）"></td>`
@@ -4631,11 +4671,8 @@
     }).join('');
     const sbulTotal = fmtInt(result.key_prep.reduce(
       (sum, k) => sum + (k.sbul_used || 0), 0));
+    const cols = `<colgroup><col><col class="c-num"><col class="c-num"><col class="c-have"><col class="c-rem">${'<col class="c-num">'.repeat(numAgents)}</colgroup>`;
     let html = `
-      <h3 class="block" style="margin-top:0">起点 portal（先出 link）</h3>
-      ${chips(result.ownership.outgoing, 'out')}
-      <h3 class="block">被连接 portal（先被 link 连接）</h3>
-      ${chips(result.ownership.incoming, 'in')}
       <h3 class="block">key 准备（按 portal，多人协作按探员分列）</h3>
       <div class="key-sort">
         <label>排序
@@ -4649,17 +4686,17 @@
           </select>
         </label>
         <button type="button" id="key-sort-dir" class="ghost">${sort.dir < 0 ? '倒序 ↓' : '正序 ↑'}</button>
-        <span class="muted small">「现有」列可直接输入 key 数量</span>
+        <span class="muted small">「现有」列可直接输入 key 数量，与「概况」联动</span>
       </div>
-      <div class="table-wrap"><table class="grid">
-        <thead><tr><th>portal</th><th>MoreKeys</th><th title="理论所需 SBUL 数量（每 portal 最多 4 个）">SBUL</th><th>需要</th><th>现有</th><th>待准备</th>${agentHeads}</tr></thead>
+      <div class="table-wrap"><table class="grid key-table key-table-prep">
+        ${cols}
+        <thead><tr><th>po名</th><th title="理论所需 SBUL 数量（每 portal 最多 4 个）">SBUL</th><th>需要</th><th>现有</th><th>待准备</th>${agentHeads}</tr></thead>
         <tbody>${rows}
-          <tr class="total-row"><td>合计</td><td></td><td>${sbulTotal}</td><td></td><td></td><td></td>${totals}</tr>
+          <tr class="total-row"><td>合计</td><td>${sbulTotal}</td><td></td><td></td><td></td>${totals}</tr>
         </tbody>
       </table></div>
       <p class="muted small">SBUL = 该 portal 理论所需 SBUL 数量（每 portal 最多 4 个）：出度 1–8 不用，9–16 需 1 个，17–24 需 2 个，25–32 需 3 个，33–40 需 4 个。设计阶段统一按理论最大值 40 出度计算。</p>
-      <p class="muted small">MoreKeys（输入里写 <code>mk</code>）表示多人共享 key 池：该 portal 的 key 视为已备足，不计入「待准备」和单个探员的携带清单。</p>
-      <p class="muted small">「现有」列可手动输入 key 数量（保存在本机浏览器），并据此重新计算「待准备」；不会修改输入的 portal 列表或计算方案。</p>
+      <p class="muted small">「现有」列可手动输入 key 数量（保存在本机浏览器），与「概况」联动并据此重新计算「待准备」；不会修改输入的 portal 列表或计算方案。</p>
       <h3 class="block">各探员负责携带的 key</h3>`;
     if (!result.agent_keys.length) html += '<p class="muted small">无</p>';
     result.agent_keys.forEach((items, idx) => {
@@ -4686,19 +4723,7 @@
         renderKeys(state.result);
       });
     }
-    $$('.key-have-input', pane).forEach((inp) => {
-      inp.addEventListener('change', () => {
-        const name = inp.dataset.portal || '';
-        const raw = String(inp.value || '').trim();
-        if (raw === '') delete state.keyHave[name];
-        else {
-          const v = Number(raw);
-          if (Number.isFinite(v)) state.keyHave[name] = Math.max(0, Math.round(v));
-        }
-        try { localStorage.setItem('maxfield.keyHave', JSON.stringify(state.keyHave)); } catch (e) { /* ignore */ }
-        renderKeys(state.result);
-      });
-    });
+    bindKeyHaveInputs(pane);
   }
 
   // ------------------------------------------------------------------ render: files / json
