@@ -314,14 +314,14 @@
     light: {
       bg: '#eef1f7',
       grid: 'rgba(60, 72, 110, 0.16)', axis: 'rgba(45, 55, 85, 0.62)',
-      field: ['#ff2d6f', '#ff8a00', '#f2b800', '#16c96a', '#00b8e6',
-        '#3d6bff', '#9b4dff', '#f03fd0', '#ff5a5a', '#7ad31a'],
-      link: ['#ff4d7d', '#ff9a2e', '#ffcf33', '#3ee08a', '#22cff2',
-        '#5b8cff', '#b07bff', '#ff6fe0', '#ff7a45', '#a3e635'],
+      field: ['#ff2e6d', '#ff7a00', '#eab308', '#00c853', '#00b8e6',
+        '#2f6bff', '#8b3dff', '#e83fd0', '#ff5252', '#7ac943'],
+      link: ['#ff2e6d', '#ff7a00', '#eab308', '#00c853', '#00b8e6',
+        '#2f6bff', '#8b3dff', '#e83fd0', '#ff5252', '#7ac943'],
       layers: ['#2f6bff', '#a855f7', '#ff8a1e', '#17c964', '#ff4d8d'],
-      portalOut: '#be185d', portalOutHalo: 'rgba(190, 24, 93, 0.45)',
-      portal: '#0e7490', portalHalo: 'rgba(14, 116, 144, 0.4)',
-      portalEdge: 'rgba(15, 23, 42, 0.45)', portalEdgeHover: '#0f172a',
+      portalOut: '#e6007e', portalOutHalo: 'rgba(230, 0, 126, 0.35)',
+      portal: '#0096c7', portalHalo: 'rgba(0, 150, 199, 0.35)',
+      portalEdge: 'rgba(255, 255, 255, 0.95)', portalEdgeHover: '#0f172a',
       portalLabel: 'rgba(30, 41, 59, 0.78)',
       selected: '#6d28d9',
       selFill: 'rgba(109, 40, 217, ', selStroke: '#6d28d9',
@@ -333,7 +333,7 @@
       stepRing: 'rgba(15, 23, 42, 0.9)', stepText: 'rgba(15, 23, 42, 0.95)',
       probeFill: 'rgba(15, 23, 42, .85)', probeStroke: '#6d28d9',
       probeBg: 'rgba(255, 255, 255, .95)', probeText: '#0f172a',
-      tileDim: 'rgba(255, 255, 255, 0.55)',
+      tileDim: 'rgba(255, 255, 255, 0.30)',
     },
   };
   let PALETTE = CANVAS.dark.field;
@@ -596,6 +596,7 @@
       this.forcedTileZoom = null;
       this.exporting = false;
       this.hover = null;
+      this.hoverLink = null;
       this.drag = null;
       this.moved = false;
       this.step = { on: false, i: 0, timer: null, agent: 'all' };
@@ -1146,6 +1147,7 @@
 
     setData(portals, result, keepView) {
       this.result = result || null;
+      this.hoverLink = null;
       if (result && result.portals && result.portals.length) {
         const map = (result.meta && result.meta.map) || {};
         if (Array.isArray(map.center) && map.center.length === 2) {
@@ -1415,7 +1417,12 @@
           this.drawSteps(this.result);
         } else {
           if (this.layers.fields) this.drawFields(this.result);
-          if (this.layers.links) this.drawLinks(this.result);
+          if (this.layers.links) {
+            this.drawLinks(this.result, null, this.hoverLink);
+          } else if (this.hoverLink != null) {
+            // Links 图层关闭时仍显示 hover 的单条高亮。
+            this.drawLinks(this.result, null, this.hoverLink, true);
+          }
           this.drawRoutes();
           this.drawItineraries();
         }
@@ -1482,6 +1489,7 @@
 
     drawFields(result, maxOrder, highlightOrder) {
       const ctx = this.ctx;
+      const light = canvasTheme() === CANVAS.light;
       const n = Math.max(1, result.fields.length - 1);
       const limit = maxOrder == null ? Infinity : maxOrder;
       const layerMode = this.layers.layers && maxOrder == null;
@@ -1505,10 +1513,11 @@
           if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
         });
         ctx.closePath();
-        ctx.fillStyle = hexAlpha(color, current ? 0.42 : (layerMode ? 0.32 : 0.26));
+        const fillBase = light ? (layerMode ? 0.34 : 0.30) : (layerMode ? 0.32 : 0.26);
+        ctx.fillStyle = hexAlpha(color, current ? (light ? 0.46 : 0.42) : fillBase);
         ctx.fill();
-        ctx.strokeStyle = hexAlpha(color, current ? 1 : 0.85);
-        ctx.lineWidth = current ? 2.6 : 1.1;
+        ctx.strokeStyle = hexAlpha(color, current ? 1 : (light ? 0.95 : 0.85));
+        ctx.lineWidth = current ? 2.6 : (light ? 1.35 : 1.1);
         if (current) {
           ctx.shadowColor = color;
           ctx.shadowBlur = 10;
@@ -1519,20 +1528,26 @@
       ctx.restore();
     }
 
-    drawLinks(result, maxOrder, highlightOrder) {
+    drawLinks(result, maxOrder, highlightOrder, onlyCurrent) {
       const ctx = this.ctx;
+      const light = canvasTheme() === CANVAS.light;
       const n = Math.max(1, result.links.length - 1);
       const limit = maxOrder == null ? Infinity : maxOrder;
+      const ordered = highlightOrder != null
+        ? result.links.slice().sort((a, b) => Number(a.order === highlightOrder)
+          - Number(b.order === highlightOrder))
+        : result.links;
       ctx.save();
       ctx.lineCap = 'round';
-      result.links.forEach((link) => {
+      ordered.forEach((link) => {
         if (link.order > limit) return;
+        const current = highlightOrder != null && link.order === highlightOrder;
+        if (onlyCurrent && !current) return;
         const a = this.portals[link.o];
         const b = this.portals[link.d];
         if (!a || !b) return;
         const [x1, y1] = this.project(a.x, a.y);
         const [x2, y2] = this.project(b.x, b.y);
-        const current = highlightOrder != null && link.order === highlightOrder;
         if (link.violation) {
           ctx.strokeStyle = 'rgba(255, 70, 90, 0.95)';
           ctx.lineWidth = 3.4;
@@ -1540,8 +1555,19 @@
           ctx.shadowColor = 'rgba(255, 70, 90, 0.9)';
           ctx.shadowBlur = 10;
         } else {
+          if (current) {
+            ctx.save();
+            ctx.strokeStyle = light ? 'rgba(255, 255, 255, .95)' : 'rgba(8, 10, 16, .85)';
+            ctx.lineWidth = light ? 7.4 : 6.8;
+            ctx.setLineDash([]);
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+            ctx.restore();
+          }
           ctx.strokeStyle = this.linkColor(link.order / n);
-          ctx.lineWidth = current ? 4.2 : 1.9;
+          ctx.lineWidth = current ? 4.4 : (light ? 2.2 : 1.9);
           ctx.setLineDash([]);
           ctx.shadowColor = current ? ctx.strokeStyle : 'rgba(0, 0, 0, 0)';
           ctx.shadowBlur = current ? 12 : 0;
@@ -1564,6 +1590,14 @@
         }
       });
       ctx.restore();
+    }
+
+    /** 任务清单 hover：按 link 顺序高亮对应 link（null 取消）。 */
+    setHoverLink(order) {
+      const next = Number.isInteger(order) ? order : null;
+      if (this.hoverLink === next) return;
+      this.hoverLink = next;
+      this.dirty = true;
     }
 
     /** 叠加路网路线（OSRM 返回的折线）。paths: 平面坐标数组。 */
@@ -2438,7 +2472,10 @@
     try {
       const cfg = await api('/api/config');
       state.config = cfg;
-      $('#version').textContent = `后端 v${cfg.version} · Maxfield ${cfg.maxfield_version}`;
+      const verBackend = $('#version-backend');
+      const verMaxfield = $('#version-maxfield');
+      if (verBackend) verBackend.textContent = `后端 v${cfg.version}`;
+      if (verMaxfield) verMaxfield.textContent = `Maxfield ${cfg.maxfield_version}`;
       applyConfigLimits(cfg);
       applyAssistantConfig(cfg.assistant);
     } catch (err) {
@@ -4423,6 +4460,7 @@
   // ------------------------------------------------------------------ render: route
   function renderRoute(result) {
     const pane = $('#tab-route');
+    if (map) map.setHoverLink(null);
     const byAgent = new Map();
     result.assignments.forEach((a) => {
       if (!byAgent.has(a.agent)) byAgent.set(a.agent, []);
@@ -4439,7 +4477,7 @@
     pane.innerHTML = `
       <div class="agent-pick">${agents.map((a) => `<button data-agent="${a}" class="${a === state.activeAgent ? 'active' : ''}">探员 ${a + 1}（${byAgent.get(a).length} link）</button>`).join('')}</div>
       <ol class="route">${list.map((a) => `
-        <li>
+        <li data-order="${a.order}" tabindex="0">
           <span class="n">#${a.order + 1}</span>
           <span class="paths">${esc(nameOf(a.o))} <span class="arrow">→</span> ${esc(nameOf(a.d))}
             <span class="muted"> · ${fmtMeters(result.links[a.order] ? result.links[a.order].length_m : 0)}</span>
@@ -4454,6 +4492,15 @@
         state.activeAgent = Number(btn.dataset.agent);
         renderRoute(result);
       });
+    });
+    $$('li[data-order]', pane).forEach((li) => {
+      const order = Number(li.dataset.order);
+      const enter = () => map.setHoverLink(order);
+      const leave = () => { if (map.hoverLink === order) map.setHoverLink(null); };
+      li.addEventListener('mouseenter', enter);
+      li.addEventListener('mouseleave', leave);
+      li.addEventListener('focus', enter);
+      li.addEventListener('blur', leave);
     });
   }
 

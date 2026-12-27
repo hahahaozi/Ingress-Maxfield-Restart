@@ -5,16 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ingress Maxfield · 计划生成器</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpolygon points='32,4 60,32 32,60 4,32' fill='none' stroke='%237c5cff' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23ff6ec7'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css?v=28">
+<link rel="stylesheet" href="/static/style.css?v=30">
 </head>
 <body>
 <header class="topbar">
   <div class="brand">
     <span class="logo" aria-hidden="true">◆</span>
     <span>Ingress Maxfield</span>
-    <span class="ver" id="version" title="后端版本"></span>
+    <span class="ver" id="version" title="项目版本">
+      <a id="version-backend" href="https://github.com/hahahaozi/Ingress-Maxfield-Restart" target="_blank" rel="noopener noreferrer" title="本项目 GitHub 仓库">后端 v—</a>
+      <span class="ver-sep">·</span>
+      <a id="version-maxfield" href="https://github.com/tvwenger/maxfield" target="_blank" rel="noopener noreferrer" title="上游 Maxfield 算法库">Maxfield —</a>
+    </span>
   </div>
-  <div class="sub">多面覆盖（Maxfield）计划生成器 · 开源自 <code>tvwenger/maxfield</code></div>
+  <div class="sub">多面覆盖（Maxfield）计划生成器 · 开源自 <a class="sub-link" href="https://github.com/tvwenger/maxfield" target="_blank" rel="noopener noreferrer"><code>tvwenger/maxfield</code></a></div>
   <div class="top-actions">
     <button type="button" id="settings-btn" class="icon-btn" title="设置：大模型接入" aria-label="设置">⚙</button>
   </div>
@@ -438,6 +442,6 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
   </div>
 </div>
 
-<script src="/static/app.js?v=77"></script>
+<script src="/static/app.js?v=79"></script>
 </body>
 </html>
