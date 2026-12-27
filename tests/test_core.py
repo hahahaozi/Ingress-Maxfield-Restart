@@ -1191,6 +1191,20 @@ class JobDaemonTest(unittest.TestCase):
                          states[1]['stats']['ap'])
 
 
+class JobIdTest(unittest.TestCase):
+    def test_short_job_id_format(self):
+        from server.jobs import _JOB_ID_RE, _new_job_id
+
+        for _ in range(50):
+            job_id = _new_job_id()
+            self.assertEqual(len(job_id), 13)
+            self.assertRegex(job_id, r'^\d{8}-[a-z0-9]{4}$')
+            tail = job_id.split('-', 1)[1]
+            self.assertTrue(any(c.isalpha() for c in tail), job_id)
+            self.assertTrue(any(c.isdigit() for c in tail), job_id)
+            self.assertTrue(_JOB_ID_RE.match(job_id), job_id)
+
+
 class JobTimeoutTest(unittest.TestCase):
     """MAXFIELD_JOB_TIMEOUT: 默认 0=不限制；显式 timeout=0 不被环境覆盖。"""
 

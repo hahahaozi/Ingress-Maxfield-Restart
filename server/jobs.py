@@ -13,13 +13,13 @@ import datetime
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
 import threading
 import time
 import traceback
-import uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -27,11 +27,21 @@ from pathlib import Path
 _JOB_ID_RE = re.compile(r'^[0-9a-z-]{6,40}$')
 _SCRATCH_FILES = {'request.json', 'status.json', 'worker_status.json',
                   'plan.json', 'log.txt'}
+_JOB_ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789'
 
 
 def _now():
     return datetime.datetime.now().astimezone().isoformat(
         timespec='seconds')
+
+
+def _new_job_id():
+    """Short task id: ``mmddhhmm-xxxx`` (xxxx=letters+digits)."""
+    stamp = time.strftime('%m%d%H%M')
+    while True:
+        tail = ''.join(secrets.choice(_JOB_ID_ALPHABET) for _ in range(4))
+        if any(c.isalpha() for c in tail) and any(c.isdigit() for c in tail):
+            return '{0}-{1}'.format(stamp, tail)
 
 
 def _write_json_atomic(path, data, retries=12):
@@ -255,9 +265,11 @@ class JobManager:
                 raise RuntimeError(
                     'too many queued jobs; please wait for the current '
                     'ones to finish')
-            job_id = time.strftime('%Y%m%d-%H%M%S') + '-' + \
-                uuid.uuid4().hex[:6]
+            job_id = _new_job_id()
             jobdir = self._job_dir(job_id)
+            while job_id in self.jobs or jobdir.exists():
+                job_id = _new_job_id()
+                jobdir = self._job_dir(job_id)
             jobdir.mkdir(parents=True)
             _write_json_atomic(jobdir / 'request.json', request)
             job = Job(job_id, jobdir, request)
