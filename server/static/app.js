@@ -4523,7 +4523,7 @@
     html += `<div class="table-wrap"><table class="grid key-table key-table-gap">
       <colgroup><col><col class="c-num"><col class="c-have"><col class="c-rem"></colgroup>
       <thead><tr><th>po名</th><th>需要</th><th>现有</th><th>待准备</th></tr></thead><tbody>
-      ${need.map(({ k, have, rem }) => `<tr><td>${esc(k.name)}</td><td>${fmtInt(k.needed)}</td>
+      ${need.map(({ k, have, rem }) => `<tr><td class="key-po-name" title="${esc(k.name)}">${esc(k.name)}</td><td>${fmtInt(k.needed)}</td>
         <td><input type="number" class="key-have-input" data-portal="${esc(k.name)}" min="0" step="1" value="${esc(String(have))}" title="可手动输入现有 key（与「钥匙与准备」联动，仅本地显示）"></td>
         <td style="color:var(--warn)">${fmtInt(rem)}</td></tr>`).join('')}
       </tbody></table></div>`;
@@ -4658,7 +4658,7 @@
         const n = m.get(k.portal) || 0;
         return `<td class="${n ? 'k-keys' : 'muted'}">${n ? fmtInt(n) : '—'}</td>`;
       }).join('');
-      return `<tr><td>${esc(k.name)}</td>`
+      return `<tr><td class="key-po-name" title="${esc(k.name)}">${esc(k.name)}</td>`
         + `<td class="${k.sbul_used ? 'k-keys' : 'muted'}" title="出度 ${k.out_degree || 0}：${k.sbul_used ? `需 ${k.sbul_used} 个 SBUL` : '8 出度内，不需要 SBUL'}">${fmtInt(k.sbul_used || 0)}</td>`
         + `<td>${fmtInt(k.needed)}</td>`
         + `<td><input type="number" class="key-have-input" data-portal="${esc(k.name)}" min="0" step="1" value="${esc(String(have))}" title="可手动输入现有 key（仅本地显示）"></td>`

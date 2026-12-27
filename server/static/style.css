@@ -1576,6 +1576,12 @@ textarea#zones-blocked:focus {
   box-sizing: border-box;
   padding: 3px 2px;
 }
+/* 过长 po 名：单行截断并显示省略号，悬停由 title 浮窗显示全名 */
+.key-table td.key-po-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* 绘制模式光标与步骤探员选择 */
 .map-canvas.drawing { cursor: crosshair; }
