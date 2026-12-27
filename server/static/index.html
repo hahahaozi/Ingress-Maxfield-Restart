@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ingress Maxfield · 计划生成器</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpolygon points='32,4 60,32 32,60 4,32' fill='none' stroke='%237c5cff' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23ff6ec7'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css?v=30">
+<link rel="stylesheet" href="/static/style.css?v=32">
 </head>
 <body>
 <header class="topbar">
@@ -25,8 +25,16 @@
 </header>
 
 <main class="layout">
-  <!-- ============================ 左侧：输入 ============================ -->
-  <section class="panel left">
+  <!-- ============================ 左侧栏：输入（悬浮在地图上） ============================ -->
+  <button type="button" id="left-handle" class="sidebar-handle left-handle" title="显示/隐藏左侧参数栏" aria-controls="left-sidebar" aria-expanded="true">
+    <span class="handle-icon" aria-hidden="true">☰</span><span class="handle-label">参数</span>
+  </button>
+  <aside id="left-sidebar" class="panel left left-sidebar sidebar" aria-label="参数与任务列表">
+    <div class="sidebar-head">
+      <span class="sidebar-title">参数与任务</span>
+      <button type="button" id="left-close" class="sidebar-close" title="隐藏左侧栏">‹ 收起</button>
+    </div>
+    <div class="sidebar-body">
     <form id="plan-form" autocomplete="off">
       <div class="field" id="portal-field">
         <label for="portals">Portal 列表
@@ -182,11 +190,11 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
     <ul id="history" class="history">
       <li class="muted">暂无任务</li>
     </ul>
-  </section>
+    </div>
+  </aside>
 
-  <!-- ============================ 右侧：结果 ============================ -->
-  <section class="panel right">
-    <div class="map-wrap">
+  <!-- ============================ 全屏地图 ============================ -->
+  <div class="map-wrap">
       <canvas id="map"></canvas>
       <div class="map-toolbar">
         <button type="button" data-map="zoom-in" title="放大">+</button>
@@ -269,9 +277,18 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
       <div id="map-legend" class="map-legend" hidden></div>
       <div class="scale-bar"><span id="scale-text"></span><i id="scale-line"></i></div>
       <div id="map-attribution" class="map-attribution"></div>
+      <div id="map-empty" class="map-empty">在左侧粘贴 portal 列表，然后点击「开始计算」</div>
     </div>
 
-    <div id="map-empty" class="map-empty">在左侧粘贴 portal 列表，然后点击「开始计算」</div>
+  <!-- ============================ 右侧栏：结果（悬浮在地图上） ============================ -->
+  <button type="button" id="right-handle" class="sidebar-handle right-handle" title="显示/隐藏右侧结果栏" aria-controls="right-sidebar" aria-expanded="true">
+    <span class="handle-icon" aria-hidden="true">▤</span><span class="handle-label">结果</span>
+  </button>
+  <aside id="right-sidebar" class="panel right right-sidebar sidebar" aria-label="规划结果">
+    <div class="sidebar-head">
+      <span class="sidebar-title">规划结果</span>
+      <button type="button" id="right-close" class="sidebar-close" title="隐藏右侧栏">收起 ›</button>
+    </div>
 
     <div id="solution-bar" class="solution-bar" hidden></div>
 
@@ -292,7 +309,7 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
     <div id="tab-files" class="tab-pane"></div>
     <div id="tab-json" class="tab-pane"></div>
     <div id="tab-debug" class="tab-pane"></div>
-  </section>
+  </aside>
 </main>
 
 <div id="settings-modal" class="modal-backdrop" hidden>
@@ -442,6 +459,6 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
   </div>
 </div>
 
-<script src="/static/app.js?v=79"></script>
+<script src="/static/app.js?v=81"></script>
 </body>
 </html>

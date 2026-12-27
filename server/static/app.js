@@ -2437,8 +2437,71 @@
     });
   }
 
+  function wireSidebars() {
+    const left = $('#left-sidebar');
+    const right = $('#right-sidebar');
+    if (!left || !right) return;
+    const leftBtn = $('#left-handle');
+    const rightBtn = $('#right-handle');
+    const leftClose = $('#left-close');
+    const rightClose = $('#right-close');
+    const mq = window.matchMedia ? window.matchMedia('(max-width: 900px)') : null;
+    const isSmall = () => !!(mq && mq.matches);
+    const small = isSmall();
+    const stored = (key) => {
+      try {
+        const v = localStorage.getItem(key);
+        return v == null ? null : v === '1';
+      } catch (e) { return null; }
+    };
+    const state = {
+      left: stored('maxfield.leftOpen'),
+      right: stored('maxfield.rightOpen'),
+    };
+    if (state.left == null) state.left = !small;
+    if (state.right == null) state.right = !small;
+    const apply = () => {
+      document.body.classList.toggle('left-open', state.left);
+      document.body.classList.toggle('right-open', state.right);
+      left.inert = !state.left;
+      right.inert = !state.right;
+      left.setAttribute('aria-hidden', state.left ? 'false' : 'true');
+      right.setAttribute('aria-hidden', state.right ? 'false' : 'true');
+      if (leftBtn) leftBtn.setAttribute('aria-expanded', state.left ? 'true' : 'false');
+      if (rightBtn) rightBtn.setAttribute('aria-expanded', state.right ? 'true' : 'false');
+    };
+    const set = (side, open) => {
+      state[side] = open;
+      const other = side === 'left' ? 'right' : 'left';
+      if (open && isSmall()) state[other] = false;
+      try {
+        localStorage.setItem(side === 'left' ? 'maxfield.leftOpen' : 'maxfield.rightOpen', open ? '1' : '0');
+        if (open && isSmall()) localStorage.setItem(other === 'left' ? 'maxfield.leftOpen' : 'maxfield.rightOpen', '0');
+      } catch (e) { /* ignore */ }
+      apply();
+      const target = open
+        ? (side === 'left' ? leftClose : rightClose)
+        : (side === 'left' ? leftBtn : rightBtn);
+      if (target && typeof target.focus === 'function') target.focus({ preventScroll: true });
+    };
+    if (leftBtn) leftBtn.addEventListener('click', () => set('left', true));
+    if (rightBtn) rightBtn.addEventListener('click', () => set('right', true));
+    if (leftClose) leftClose.addEventListener('click', () => set('left', false));
+    if (rightClose) rightClose.addEventListener('click', () => set('right', false));
+    if (mq && mq.addEventListener) {
+      mq.addEventListener('change', (e) => {
+        if (!e.matches || !state.left || !state.right) return;
+        state.right = false;
+        try { localStorage.setItem('maxfield.rightOpen', '0'); } catch (err) { /* ignore */ }
+        apply();
+      });
+    }
+    apply();
+  }
+
   async function boot() {
     wireForm();
+    wireSidebars();
     wireDelayTips();
     wireImport();
     wireTips();
