@@ -184,6 +184,34 @@ class CsvImportTest(unittest.TestCase):
         result = csvimport.parse_portal_csv(raw, 'e.csv')
         self.assertEqual(result['names'], ['甲', '乙', '丙'])
 
+    def test_japanese_csv_encodings(self):
+        header = 'ポータル名,緯度,経度,キー\n'
+        rows = ('東京タワー,35.6586,139.7454,2\n'
+                '浅草寺,35.7148,139.7967,1\n'
+                '新宿駅,35.6896,139.7006,0\n')
+        for encoding in ('cp932', 'shift_jis', 'euc_jp', 'utf-8'):
+            with self.subTest(encoding=encoding):
+                result = csvimport.parse_portal_csv(
+                    (header + rows).encode(encoding), 'jp.csv')
+                self.assertEqual(result['names'], ['東京タワー', '浅草寺', '新宿駅'])
+
+    def test_shift_jis_pure_kanji_without_kana(self):
+        # A Shift_JIS file with only Kanji is also valid GBK; the recognized
+        # Japanese header must still select Shift_JIS.
+        raw = ('name,緯度,経度\n'
+               '大阪城,34.6873,135.5259\n'
+               '道頓堀,34.6687,135.5013\n'
+               '通天閣,34.6525,135.5063\n').encode('shift_jis')
+        result = csvimport.parse_portal_csv(raw, 'jp-kanji.csv')
+        self.assertEqual(result['names'], ['大阪城', '道頓堀', '通天閣'])
+
+    def test_shift_jis_headerless_pure_kanji(self):
+        raw = ('大阪城,34.6873,135.5259\n'
+               '道頓堀,34.6687,135.5013\n'
+               '通天閣,34.6525,135.5063\n').encode('shift_jis')
+        result = csvimport.parse_portal_csv(raw, 'jp-headerless.csv')
+        self.assertEqual(result['names'], ['大阪城', '道頓堀', '通天閣'])
+
     def test_portal_list_without_coordinates_is_rejected(self):
         raw = ('#,Guid,,Portal Name,Level,Team,Health\n'
                '1,abc.16,abc.16,致远楼,5,1,85\n'

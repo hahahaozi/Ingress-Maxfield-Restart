@@ -294,13 +294,16 @@ pll=38.031745,-78.478592
 后端把文件规范化成上面的 portal 文本后回填。导入器很宽容：
 
 - 表头不区分大小写，忽略空格/下划线/连字符：`name` / `Portal Name` / `名称`；
-  `lat` / `latitude` / `纬度`；`lon` / `lng` / `long` / `longitude` / `经度`；
-  `coordinates` / `latlon` / `坐标`（单列存 `lat,lon`）；`intel url` / `url` / `link`（含 `pll=...`）；
-  `keys`；`sbul`；`mk` / `more_keys`（MoreKeys 共享 key 标记）。
+  日文 `ポータル名` / `ポータル` / `名前`；`lat` / `latitude` / `纬度` / `緯度`；
+  `lon` / `lng` / `long` / `longitude` / `经度` / `経度`；
+  `coordinates` / `latlon` / `坐标` / `座標`（单列存 `lat,lon`）；
+  `intel url` / `url` / `link` / `リンク`（含 `pll=...`）；
+  `keys` / `キー` / `鍵`；`sbul`；`mk` / `more_keys` / `マルチキー`（MoreKeys 共享 key 标记）。
 - 无表头的 `名称,纬度,经度` 三列文件也能识别；更宽的导出（如 `guid,name,lat,lon`，
   带引号名称、经纬度在任意两列）会按数据自动嗅探；`name; lat,lon; keys` 这种
   分号格式也支持；分隔符自动判断（逗号/分号/制表符/竖线）；
-  UTF-8（含 BOM）/ GBK / GB18030 自动解码。
+  UTF-8（含 BOM）/ GBK / GB18030 / 日文 CP932（Shift_JIS）/ EUC-JP 自动解码；
+  纯汉字的 Shift_JIS 文件也能靠表头/常用字识别，不会被误判成 GBK 乱码。
 - 注意：`portals-list.csv` 这类**门户统计导出**（列为 `#、Guid、Portal Name、Level、Team、Health、...`）
   **不含经纬度**，导入会返回 422 并提示原因——这种文件需要先导出带坐标的版本
   （或补一列 `lat,lon`），否则无法规划。
@@ -738,3 +741,15 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
 - 实测 678 portal 点群单次几何求解（time_limit=30，无指定外层）：5 层约 3.8 秒、6 层约
   6.4 秒，5 层仍输出 123 link / 121 field / 0 field 下 link；7 层在 30 秒内仍未找到方案。
   85 项单测全部通过。
+
+## 27. 多语言界面与日文输入支持
+
+- 右上角「⚙ 设置」顶部新增「语言」选择：简体中文 / 繁體中文 / English / 日本語，
+  选择后立即生效并保存在浏览器 `localStorage`（`maxfield.lang`）；静态文案、按钮、
+  提示、占位符、动态结果与任务列表都会随语言切换。
+- 词条由构建脚本生成静态 `server/static/i18n.js`（不增加后端依赖，也不改 JSON API
+  的数据结构），运行时用浏览器端词典 + DOM 观察器处理动态渲染的文本与属性；
+  页面加载时按 `localStorage` 恢复语言，首次使用默认简体中文。
+- CSV 导入新增日文表头别名（`ポータル名`、`緯度`、`経度`、`キー` 等）与日文编码
+  自动识别：UTF-8 / CP932(Shift_JIS) / EUC-JP / GBK / GB18030；纯汉字 Shift_JIS
+  通过表头词和常用汉字打分避免被同字节的 GBK 抢占。

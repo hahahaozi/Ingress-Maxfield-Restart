@@ -35,20 +35,21 @@ MAX_CSV_PORTALS = 5000
 _NAME_KEYS = {
     'name', 'portalname', 'portal', 'title', 'portal title',
     '名称', '名字', 'portal名称',
+    'ポータル名', 'ポータル', '名前',
 }
-_LAT_KEYS = {'lat', 'latitude', '纬度', '北纬'}
-_LON_KEYS = {'lon', 'lng', 'long', 'longitude', '经度', '东经'}
+_LAT_KEYS = {'lat', 'latitude', '纬度', '北纬', '緯度'}
+_LON_KEYS = {'lon', 'lng', 'long', 'longitude', '经度', '东经', '経度'}
 _COORD_KEYS = {
     'coord', 'coords', 'coordinates', 'coordinate', 'position',
-    'latlon', 'latlng', 'll', '坐标', '位置',
+    'latlon', 'latlng', 'll', '坐标', '位置', '座標',
 }
 _INTEL_KEYS = {
     'intel', 'intelurl', 'intel link', 'intellink', 'url', 'link',
-    'portalurl', 'portal url', '链接', 'intel链接',
+    'portalurl', 'portal url', '链接', 'intel链接', 'リンク',
 }
-_KEYS_KEYS = {'keys', 'key', '钥匙', 'key数'}
+_KEYS_KEYS = {'keys', 'key', '钥匙', 'key数', 'キー', '鍵'}
 _SBUL_KEYS = {'sbul', 'bul', 'sbulflag', 'scout'}
-_MORE_KEYS = {'morekeys', 'mk', 'morekey', '多key'}
+_MORE_KEYS = {'morekeys', 'mk', 'morekey', '多key', 'マルチキー'}
 
 _HEADER_FIELDS = [
     ('name', _NAME_KEYS),
@@ -65,16 +66,82 @@ _SEMICOLON_RE = re.compile(r'[;#]')
 _PLL_COORD_RE = re.compile(
     r'pll=\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)', re.I)
 
+# Common header words across the supported source languages.  A legacy
+# encoding detector can otherwise not tell pure-kanji Shift_JIS from GBK
+# (both byte streams decode to ideographs); seeing a real header like
+# ``緯度,経度`` or ``名称,纬度`` is a strong, cheap signal.
+_HEADER_HINT_WORDS = (
+    'ポータル名', 'ポータル', '名前', '緯度', '経度', '座標', 'リンク',
+    'キー', '鍵', 'マルチキー', '名称', '名字', '纬度', '经度', '坐标',
+    '位置', '链接', '钥匙', '多key',
+)
+
+# High-frequency Han characters (Chinese + Japanese names, places and common
+# portal words).  Used only to break ties between legacy encodings: mojibake
+# usually turns into rare ideographs, while real names stay in this set.
+_COMMON_HAN = (
+    '的一是不了人我在有他这为之大来以个中上们到说国和地也子时道出而要于'
+    '就下得可你年生自会那后能对着事其里所去行过家十用发天如然作方成者多'
+    '日都三小军二无同么经法当起与好看学进种将还分此心前面又定见只主没公'
+    '从门安门故宫王府井上海北京广州深圳成都杭州南京武汉西安重庆天津苏州'
+    '长沙郑州东莞莞佛佛山宁波无锡门厦门福州合肥昆明济南南青岛大连沈阳哈尔滨'
+    '长春春石家庄庄太原原南昌昌贵阳阳兰州州乌鲁木齐海口口南宁宁银川川西宁'
+    '香港澳门台北北高雄雄台中中台南南新北北桃园园中正大安信义万华山中中正'
+    '松山内湖士林北投文山南港大同中区和歌歌山大大阪京都东京横浜名古屋福冈'
+    '札幌仙台广岛神户奈良镰仓浅草新宿涉谷池袋上野东京站大阪城通天阁道顿堀'
+    '京都站金阁寺清水寺富士山横浜站纬度经度名名前前ポータルキー座標リンク'
+    '鍵緯度経度選選択線路路公園園区區駅駅口出入口入口中心广场广场站前商店街'
+)
+
 
 def decode_bytes(raw):
-    """Decode an uploaded CSV (UTF-8, UTF-8 with BOM, GBK, GB18030)."""
+    """Decode an uploaded CSV (UTF-8, UTF-8 with BOM, Japanese, GBK, GB18030)."""
     if isinstance(raw, str):
         return raw.lstrip('\ufeff')
-    for encoding in ('utf-8-sig', 'utf-8', 'gb18030', 'gbk', 'latin-1'):
+    for encoding in ('utf-8-sig', 'utf-8'):
         try:
             return raw.decode(encoding).lstrip('\ufeff')
         except UnicodeDecodeError:
             continue
+    # Legacy encodings can often decode the same bytes into different text
+    # (e.g. Shift_JIS bytes are also valid GB18030).  Score candidates by how
+    # much natural Japanese/Chinese text they yield, so a Shift_JIS/CP932 file
+    # with kana is not silently turned into Chinese mojibake.
+    candidates = []
+    # Keep GB family first so a tie (e.g. pure-kanji text where both decode to
+    # ideographs) stays with the existing Chinese behaviour; text with kana
+    # gets extra points above and wins for Japanese encodings.
+    for encoding in ('gb18030', 'gbk', 'cp932', 'shift_jis', 'euc_jp'):
+        try:
+            text = raw.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+        score = 0
+        for ch in text:
+            code = ord(ch)
+            if 0x3040 <= code <= 0x30FF:  # hiragana / katakana
+                score += 6
+            elif 0x4E00 <= code <= 0x9FFF:
+                score += 2
+                if ch in _COMMON_HAN:
+                    score += 2
+            elif 0xFF01 <= code <= 0xFF60:  # full-width punctuation
+                score += 1
+            elif code < 32 and ch not in '\r\n\t':
+                score -= 8
+            elif ch == '\ufffd':
+                score -= 8
+        for word in _HEADER_HINT_WORDS:
+            if word in text:
+                score += 50
+        candidates.append((score, encoding, text))
+    if candidates:
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        return candidates[0][2].lstrip('\ufeff')
+    try:
+        return raw.decode('latin-1').lstrip('\ufeff')
+    except Exception:
+        pass
     return raw.decode('utf-8', 'replace').lstrip('\ufeff')
 
 

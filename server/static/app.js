@@ -6,7 +6,10 @@
   const $ = (sel, root) => (root || document).querySelector(sel);
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
-  const fmtInt = (n) => Number(n || 0).toLocaleString('zh-CN');
+  const T = (s) => (window.I18N ? window.I18N.t(s) : s);
+  const TM = (s) => (window.I18N ? window.I18N.trMsg(s) : s);
+  const uiLocale = () => (window.I18N ? window.I18N.locale : 'zh-CN');
+  const fmtInt = (n) => Number(n || 0).toLocaleString(uiLocale());
   const fmtMeters = (m) => {
     m = Number(m) || 0;
     return m >= 1000 ? (m / 1000).toFixed(2) + ' km' : Math.round(m) + ' m';
@@ -97,7 +100,7 @@
     triple: '三顶点多重',
     bamboo: '竹笋',
   };
-  const modeLabel = (mode) => MODE_LABELS[mode] || mode || '—';
+  const modeLabel = (mode) => T(MODE_LABELS[mode] || mode || '—');
 
   const state = {
     config: null,
@@ -3246,9 +3249,9 @@
     if (!btn) return;
     const configured = !!(info && info.configured);
     btn.disabled = !configured;
-    btn.title = configured
+    btn.title = TM(configured
       ? '用大模型解析需求并填入参数（' + info.model + '）'
-      : '未配置大模型：点击右上角 ⚙ 设置';
+      : '未配置大模型：点击右上角 ⚙ 设置');
   }
 
   // ---------------------------------------------------------------- settings
@@ -3310,18 +3313,18 @@
       },
     };
     if (btn) btn.disabled = true;
-    if (statusEl) statusEl.textContent = '正在上传报告…';
+    if (statusEl) statusEl.textContent = TM('正在上传报告…');
     try {
       const res = await api('/api/report-error', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
       if (statusEl) {
-        statusEl.textContent = '已上传：' + (res.report_id || '') + '（' +
-          Math.max(1, Math.round((res.bytes || 0) / 1024)) + ' KB，服务器文件 ' + (res.file || '') + '）';
+        statusEl.textContent = TM('已上传：' + (res.report_id || '') + '（' +
+          Math.max(1, Math.round((res.bytes || 0) / 1024)) + ' KB，服务器文件 ' + (res.file || '') + '）');
       }
     } catch (err) {
-      if (statusEl) statusEl.textContent = '上传失败：' + err.message;
+      if (statusEl) statusEl.textContent = TM('上传失败：' + err.message);
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -3332,14 +3335,14 @@
     const keyHint = $('#set-key-hint');
     const status = $('#set-status');
     if (keyHint) {
-      keyHint.textContent = info.has_key ? '已保存 Key（留空保持不变）' : '尚未保存 Key';
+      keyHint.textContent = TM(info.has_key ? '已保存 Key（留空保持不变）' : '尚未保存 Key');
     }
     if (!status) return;
     const parts = [info.configured ? '当前已接入' : '当前未接入'];
     if (info.configured && info.model) parts.push('模型：' + info.model);
     if (info.source === 'env') parts.push('· 来自服务端环境变量（保存后会覆盖为页面设置）');
     if (info.base_url) parts.push('· ' + info.base_url);
-    status.textContent = parts.join(' ');
+    status.textContent = TM(parts.join(' '));
   }
 
   async function openSettings() {
@@ -3388,7 +3391,7 @@
   }
 
   async function clearSettings() {
-    if (!window.confirm('清除服务器上保存的大模型配置？（环境变量配置仍会生效）')) return;
+    if (!window.confirm(T('清除服务器上保存的大模型配置？（环境变量配置仍会生效）'))) return;
     try {
       const res = await api('/api/assistant/config', { method: 'DELETE' });
       updateSettingsStatus(res.assistant || {});
@@ -3426,7 +3429,7 @@
     if (!text) { input.focus(); return; }
     btn.disabled = true;
     explain.hidden = false;
-    explain.textContent = '正在解析…';
+    explain.textContent = TM('正在解析…');
     try {
       const res = await api('/api/assistant', {
         method: 'POST',
@@ -3450,7 +3453,7 @@
       if (res.model) parts.push('模型：' + res.model);
       explain.textContent = parts.join(' ｜ ');
     } catch (err) {
-      explain.textContent = '解析失败：' + err.message;
+      explain.textContent = TM('解析失败：' + err.message);
     } finally {
       btn.disabled = false;
     }
@@ -4233,7 +4236,7 @@
         ? `${Math.floor(remain / 60)} 分 ${Math.round(remain % 60)} 秒`
         : `${Math.round(remain)} 秒`;
       const doneAt = new Date(now + remain * 1000);
-      eta.sub = `预计完成 ${doneAt.toLocaleTimeString('zh-CN', { hour12: false })}（本机时间）`;
+      eta.sub = `预计完成 ${doneAt.toLocaleTimeString(uiLocale(), { hour12: false })}（本机时间）`;
     }
     let hbText = '—';
     let hbSub = '等待计算进程上报心跳';
@@ -4637,7 +4640,7 @@
     if (sort.key && sort.key !== 'default') {
       const dir = sort.dir < 0 ? -1 : 1;
       const val = (it) => {
-        if (sort.key === 'portal') return String(it.k.name || '').localeCompare(String(it.k.name || ''), 'zh-CN');
+        if (sort.key === 'portal') return String(it.k.name || '').localeCompare(String(it.k.name || ''), uiLocale());
         if (sort.key === 'sb') return Number(it.k.sbul_used || 0);
         if (sort.key === 'needed') return Number(it.k.needed || 0);
         if (sort.key === 'have') return Number(it.have || 0);
@@ -4867,10 +4870,10 @@
       const s = job.stats || {};
       const mode = (job.params && job.params.mode) || s.mode || 'maximize';
       const line2 = s.ap
-        ? `${modeLabel(mode)} · ${fmtInt(s.ap)} AP · ${fmtInt(s.num_links)} link · ${fmtInt(s.num_fields)} field`
+        ? T(`${modeLabel(mode)} · ${fmtInt(s.ap)} AP · ${fmtInt(s.num_links)} link · ${fmtInt(s.num_fields)} field`)
         : modeLabel(mode);
       return `<li data-job="${esc(job.id)}" data-state="${esc(st)}">
-        <div class="meta"><span>${esc(label)} · ${esc(job.id)}</span>
+        <div class="meta"><span><span class="job-state">${esc(label)}</span> · ${esc(job.id)}</span>
           <span class="meta-right"><span>${esc(fmtTime(job.created_at))}</span>
             <button type="button" class="job-ref" data-ref="${esc(job.id)}" title="引用此任务的 Po 和参数继续修改（拆分多人 / 替换部分 Po）">引用</button>
             <button type="button" class="job-trash" data-del="${esc(job.id)}" title="删除任务">🗑</button>
@@ -5006,14 +5009,14 @@
     const box = $('#error-box');
     box.classList.remove('notice');
     box.hidden = false;
-    box.textContent = String(msg);
+    box.textContent = TM(String(msg));
   }
 
   function showNotice(msg) {
     const box = $('#error-box');
     box.classList.add('notice');
     box.hidden = false;
-    box.textContent = String(msg);
+    box.textContent = TM(String(msg));
     clearTimeout(showNotice._t);
     showNotice._t = setTimeout(() => {
       box.hidden = true;
@@ -5029,6 +5032,7 @@
   }
 
   // ------------------------------------------------------------------ go
+  document.addEventListener('i18nchange', () => { refreshHistory(); });
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', boot);
   } else {
