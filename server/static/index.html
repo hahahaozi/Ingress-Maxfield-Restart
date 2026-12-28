@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ingress Maxfield · 计划生成器</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpolygon points='32,4 60,32 32,60 4,32' fill='none' stroke='%237c5cff' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23ff6ec7'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css?v=35">
+<link rel="stylesheet" href="/static/style.css?v=36">
 </head>
 <body>
 <header class="topbar">
@@ -100,18 +100,6 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
             <option value="max">最大（自动）</option>
           </select>
         </label>
-        <label class="span2">允许串区<span class="tip" tabindex="0" aria-label="允许串区说明">!<span class="tip-body">可选。每行一个区域：「区域名: portal 名, portal 名 …」。<br><br>作用：优先让同一个 field 的三角形顶点落在同一区域（软偏好，不是硬限制）；跨区 link 会在概况里统计并提醒。<br><br>portal 名要能在左侧列表里找到；同一个 portal 不要分配给两个区域（也不要和「禁止串区」重复）。</span></span>
-          <textarea id="zones" rows="3" spellcheck="false" placeholder="区域A: portal1, portal2&#10;区域B: portal3, portal4&#10;（也可用地图右上角「分区」按钮圈选后加入）"></textarea>
-          <span class="hint">每行：区域名: portal 名, …（优先同区域，允许跨区）</span>
-        </label>
-        <label class="span2">禁止串区<span class="tip" tabindex="0" aria-label="禁止串区说明">!<span class="tip-body">可选。格式同上。<br><br>含义（软约束）：探员的施工顺序应尽量不在这些区域之间来回移动；生成后统计「跨区移动」次数并提醒，不拒绝方案。<br><br>区域名和 portal 不能同时出现在「允许串区」里。</span></span>
-          <textarea id="zones-blocked" rows="2" spellcheck="false" placeholder="区域C: portal5, portal6&#10;区域D: portal7, portal8"></textarea>
-          <span class="hint">每行：区域名: portal 名, …（施工顺序尽量不跨区，仅统计提醒）</span>
-        </label>
-        <label class="span2">指定顶点<span class="tip" tabindex="0" aria-label="指定顶点说明">!<span class="tip-body">可选：按模式填 1–3 个 portal 名（逗号分隔），作为第一个三角形的顶点。<br><br>单顶点多重填 1 个；双顶点多重填 1–2 个；三顶点多重填 1–3 个；最大化模式填 3 个（或留空自动选）；竹笋可填 3 个外层顶点（或用留空自动选最大外层三角形）。<br><br>不足 3 个时，用离给定顶点最近的 portal 自动补全三角形（取面积最大的一组）。<br><br>名字要能在左侧列表里找到（可简写）；不存在、重复或共线会报错。<br><br>Alt+点击地图上的 portal 可快速填入（再次点击取消，最多 3 个）。</span></span>
-          <input id="start-vertices" type="text" spellcheck="false" placeholder="可选：按模式 1–3 个 portal 名，逗号分隔，例如：冬季花架, 五大连池, 山译阅海苑">
-          <span class="hint">单顶点 1 个 / 双顶点 1–2 / 三顶点 1–3 / 最大化 3 个 / 竹笋 3 个外层顶点（留空自动）</span>
-        </label>
         <label>探员数量
           <input type="number" id="num_agents" value="1" min="1" max="40" step="1">
         </label>
@@ -155,6 +143,23 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
           </span>
           <span class="hint">硬性条件：任何 link 超过该长度（含已有 link 与竹笋/完美多重）整个方案无效、直接淘汰；0 = 关闭限制。按你所在版本的游戏规则选择。</span>
         </label>
+        <details id="advanced-wrap" class="advanced span2">
+          <summary>高级设置<span class="hint">串区与指定顶点（默认收起）</span></summary>
+          <div class="advanced-body">
+            <label class="span2">允许串区<span class="tip" tabindex="0" aria-label="允许串区说明">!<span class="tip-body">可选。每行一个区域：「区域名: portal 名, portal 名 …」。<br><br>作用：优先让同一个 field 的三角形顶点落在同一区域（软偏好，不是硬限制）；跨区 link 会在概况里统计并提醒。<br><br>portal 名要能在左侧列表里找到；同一个 portal 不要分配给两个区域（也不要和「禁止串区」重复）。</span></span>
+              <textarea id="zones" rows="3" spellcheck="false" placeholder="区域A: portal1, portal2&#10;区域B: portal3, portal4&#10;（也可用地图右上角「分区」按钮圈选后加入）"></textarea>
+              <span class="hint">每行：区域名: portal 名, …（优先同区域，允许跨区）</span>
+            </label>
+            <label class="span2">禁止串区<span class="tip" tabindex="0" aria-label="禁止串区说明">!<span class="tip-body">可选。格式同上。<br><br>含义（软约束）：探员的施工顺序应尽量不在这些区域之间来回移动；生成后统计「跨区移动」次数并提醒，不拒绝方案。<br><br>区域名和 portal 不能同时出现在「允许串区」里。</span></span>
+              <textarea id="zones-blocked" rows="2" spellcheck="false" placeholder="区域C: portal5, portal6&#10;区域D: portal7, portal8"></textarea>
+              <span class="hint">每行：区域名: portal 名, …（施工顺序尽量不跨区，仅统计提醒）</span>
+            </label>
+            <label class="span2">指定顶点<span class="tip" tabindex="0" aria-label="指定顶点说明">!<span class="tip-body">可选：按模式填 1–3 个 portal 名（逗号分隔），作为第一个三角形的顶点。<br><br>单顶点多重填 1 个；双顶点多重填 1–2 个；三顶点多重填 1–3 个；最大化模式填 3 个（或留空自动选）；竹笋可填 3 个外层顶点（或用留空自动选最大外层三角形）。<br><br>不足 3 个时，用离给定顶点最近的 portal 自动补全三角形（取面积最大的一组）。<br><br>名字要能在左侧列表里找到（可简写）；不存在、重复或共线会报错。<br><br>Alt+点击地图上的 portal 可快速填入（再次点击取消，最多 3 个）。</span></span>
+              <input id="start-vertices" type="text" spellcheck="false" placeholder="可选：按模式 1–3 个 portal 名，逗号分隔，例如：冬季花架, 五大连池, 山译阅海苑">
+              <span class="hint">单顶点 1 个 / 双顶点 1–2 / 三顶点 1–3 / 最大化 3 个 / 竹笋 3 个外层顶点（留空自动）</span>
+            </label>
+          </div>
+        </details>
         <div class="check-grid">
           <label class="check"><input type="checkbox" id="output_csv" checked> 生成 TXT / CSV</label>
           <label class="check path-first"><input type="checkbox" id="path_first" checked><span>路径优先<span class="check-hint">（少走回头路，AP 次之）</span></span></label>
@@ -468,7 +473,7 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
   </div>
 </div>
 
-<script src="/static/i18n.js?v=4"></script>
+<script src="/static/i18n.js?v=5"></script>
 <script src="/static/app.js?v=86"></script>
 </body>
 </html>
