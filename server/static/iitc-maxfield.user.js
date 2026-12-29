@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IITC: Update to Maxfield
 // @namespace    https://github.com/hahahaozi/Ingress-Maxfield-Restart
-// @version      1.1.0
+// @version      1.2.0
 // @description  Collect portals inside the last DrawTools polygon/circle and send them to Ingress Maxfield
 // @author       Ingress Maxfield
 // @match        https://intel.ingress.com/*
@@ -18,12 +18,22 @@ function wrapper(plugin_info) {
   var DEFAULT_BASE = 'http://127.0.0.1:8010';
   var STORE_BASE = 'iitc-maxfield.baseUrl';
   var STORE_OPEN = 'iitc-maxfield.openAfter';
+  var STORE_LANG = 'iitc-maxfield.lang';
   var EARTH_RADIUS_M = 6371008.8;
   var MAX_PORTALS = 5000;
   var I18N = {"zh-CN":{"title":"Update to Maxfield","close":"关闭","desc":"读取 Draw tools 最后绘制的 Polygon / Circle，以及当前页面已加载的所有 portal。","list_label":"Maxfield 列表（可手动复制粘贴）","options":"Maxfield 地址与选项","base_label":"Maxfield 地址","open_after":"上传后打开 Maxfield","open_hint":"如果 Maxfield 页面已经打开，它会在约 2 秒内自动接收并填入 portal。未勾选“上传后打开”时不会新开标签页。","copy_me":"复制 Multi Export 格式","copy":"复制 Maxfield 列表","send":"上传到 Maxfield","link_title":"读取 Draw tools 最后绘制的 Polygon/Circle 内的 portal 并上传到 Ingress Maxfield","shape_circle":"圆形 · 半径 {0} m","shape_polygon":"多边形 · {0} 个顶点","found":"范围内找到 {0} 个 portal","too_many":"portal 数量超过 Maxfield 上限 {0}，请缩小绘制区域后重试。","no_portals":"请缩小地图、确保当前视野内的 portal 已全部加载后重试。","err_no_drawtools":"未找到 Draw Tools 插件。请确认已启用 IITC 的 Draw tools。","err_no_shape":"没有找到已绘制的 Polygon 或 Circle。请先用 Draw tools 绘制区域（取最后绘制的一个）。","err_bad_storage":"读取 Draw Tools 数据失败，请重新绘制或刷新页面后重试。","err_read":"读取绘制区域失败：{0}","read_failed":"读取失败","copied_max":"已复制 Maxfield 列表（{0} 个 portal）","copied_me":"已复制 Multi Export 格式（{0} 个 portal）","uploading":"正在上传 {0} 个 portal 到 {1} …","uploaded":"已上传 {0} 个 portal（导入 #{1}）。","rejected_part":" 忽略无效项 {0} 个。","open_view":"打开 Maxfield 查看 → {0}","timeout":"请求超时","upload_failed":"上传失败：{0}。\n请检查 Maxfield 是否已启动、地址是否正确。\nhttps 的 IITC 页面需要可访问的 https 地址或本机地址；地址为 127.0.0.1/localhost 时，请在浏览器弹窗中允许访问本地网络（http 远程地址会被浏览器拦截）。\n也可以点“复制 Maxfield 列表”手动粘贴。"},"zh-TW":{"title":"Update to Maxfield","close":"關閉","desc":"讀取 Draw tools 最後繪製的 Polygon / Circle，以及當前頁面已載入的所有 portal。","list_label":"Maxfield 列表（可手動複製貼上）","options":"Maxfield 地址與選項","base_label":"Maxfield 地址","open_after":"上傳後開啟 Maxfield","open_hint":"如果 Maxfield 頁面已經開啟，它會在約 2 秒內自動接收並填入 portal。未勾選“上傳後開啟”時不會新開標籤頁。","copy_me":"複製 Multi Export 格式","copy":"複製 Maxfield 列表","send":"上傳到 Maxfield","link_title":"讀取 Draw tools 最後繪製的 Polygon/Circle 內的 portal 並上傳到 Ingress Maxfield","shape_circle":"圓形 · 半徑 {0} m","shape_polygon":"多邊形 · {0} 個頂點","found":"範圍內找到 {0} 個 portal","too_many":"portal 數量超過 Maxfield 上限 {0}，請縮小繪製區域後重試。","no_portals":"請縮小地圖、確保當前視野內的 portal 已全部載入後重試。","err_no_drawtools":"未找到 Draw Tools 外掛。請確認已啟用 IITC 的 Draw tools。","err_no_shape":"沒有找到已繪製的 Polygon 或 Circle。請先用 Draw tools 繪製區域（取最後繪製的一個）。","err_bad_storage":"讀取 Draw Tools 資料失敗，請重新繪製或重新整理頁面後重試。","err_read":"讀取繪製區域失敗：{0}","read_failed":"讀取失敗","copied_max":"已複製 Maxfield 列表（{0} 個 portal）","copied_me":"已複製 Multi Export 格式（{0} 個 portal）","uploading":"正在上傳 {0} 個 portal 到 {1} …","uploaded":"已上傳 {0} 個 portal（匯入 #{1}）。","rejected_part":" 忽略無效項 {0} 個。","open_view":"開啟 Maxfield 檢視 → {0}","timeout":"請求超時","upload_failed":"上傳失敗：{0}。\n請檢查 Maxfield 是否已啟動、地址是否正確。\nhttps 的 IITC 頁面需要可訪問的 https 地址或本機地址；地址為 127.0.0.1/localhost 時，請在瀏覽器彈窗中允許訪問本地網路（http 遠端地址會被瀏覽器攔截）。\n也可以點“複製 Maxfield 列表”手動貼上。"},"en":{"title":"Update to Maxfield","close":"Close","desc":"Reads the last Polygon / Circle drawn with Draw tools, and portals already loaded on this page.","list_label":"Maxfield list (copy/paste manually)","options":"Maxfield URL & options","base_label":"Maxfield URL","open_after":"Open Maxfield after upload","open_hint":"If the Maxfield page is already open, it receives and fills the portals automatically within about 2 seconds. Leaving this unchecked opens no new tab.","copy_me":"Copy Multi Export format","copy":"Copy Maxfield list","send":"Upload to Maxfield","link_title":"Collect portals inside the last Draw tools Polygon/Circle and upload them to Ingress Maxfield","shape_circle":"Circle · radius {0} m","shape_polygon":"Polygon · {0} vertices","found":"Portals found in area: {0}","too_many":"Portal count exceeds the Maxfield limit of {0}; shrink the drawn area and try again.","no_portals":"Zoom in and make sure all portals in the current view are loaded, then try again.","err_no_drawtools":"Draw Tools plugin not found. Make sure IITC Draw tools is enabled.","err_no_shape":"No drawn Polygon or Circle found. Draw an area with Draw tools first (the last drawn one is used).","err_bad_storage":"Failed to read Draw Tools data. Redraw or reload the page and try again.","err_read":"Failed to read drawn area: {0}","read_failed":"Read failed","copied_max":"Copied Maxfield list ({0} portals)","copied_me":"Copied Multi Export format ({0} portals)","uploading":"Uploading {0} portals to {1} …","uploaded":"Uploaded {0} portals (import #{1}).","rejected_part":" Ignored {0} invalid item(s).","open_view":"Open Maxfield → {0}","timeout":"Request timed out","upload_failed":"Upload failed: {0}.\nCheck that Maxfield is running and the URL is correct.\nAn https IITC page needs an accessible https URL or a local address; for 127.0.0.1/localhost allow local network access in the browser prompt (remote http URLs are blocked by the browser).\nYou can also click “Copy Maxfield list” and paste it manually."},"ja":{"title":"Update to Maxfield","close":"閉じる","desc":"Draw tools で最後に描いた Polygon / Circle と、このページに読み込まれている Portal を取得します。","list_label":"Maxfield リスト（手動でコピー＆ペースト可）","options":"Maxfield アドレスとオプション","base_label":"Maxfield アドレス","open_after":"アップロード後に Maxfield を開く","open_hint":"Maxfield ページが既に開いている場合、約 2 秒以内に自動で受け取り Portal を入力します。チェックしない場合は新しいタブを開きません。","copy_me":"Multi Export 形式をコピー","copy":"Maxfield リストをコピー","send":"Maxfield にアップロード","link_title":"Draw tools で最後に描いた Polygon/Circle 内の Portal を取得し Ingress Maxfield にアップロード","shape_circle":"円 · 半径 {0} m","shape_polygon":"多角形 · {0} 頂点","found":"範囲内に {0} 個の Portal が見つかりました","too_many":"Portal 数が Maxfield の上限 {0} を超えています。描画範囲を小さくして再試行してください。","no_portals":"地図を拡大し、現在の表示範囲の Portal がすべて読み込まれてから再試行してください。","err_no_drawtools":"Draw Tools プラグインが見つかりません。IITC の Draw tools が有効か確認してください。","err_no_shape":"描画された Polygon または Circle が見つかりません。先に Draw tools で範囲を描いてください（最後に描いたものを使用）。","err_bad_storage":"Draw Tools データを読み込めませんでした。描き直すかページを再読み込みして再試行してください。","err_read":"描画範囲の読み込みに失敗しました：{0}","read_failed":"読み込み失敗","copied_max":"Maxfield リストをコピーしました（{0} 個の Portal）","copied_me":"Multi Export 形式をコピーしました（{0} 個の Portal）","uploading":"{0} 個の Portal を {1} にアップロード中 …","uploaded":"{0} 個の Portal をアップロードしました（インポート #{1}）。","rejected_part":" 無効な {0} 件を無視しました。","open_view":"Maxfield を開いて見る → {0}","timeout":"リクエストがタイムアウトしました","upload_failed":"アップロードに失敗しました：{0}。\nMaxfield が起動しているか、アドレスが正しいか確認してください。\nhttps の IITC ページでは、アクセス可能な https アドレスまたはローカルアドレスが必要です。127.0.0.1/localhost の場合はブラウザの確認でローカルネットワークへのアクセスを許可してください（http のリモートアドレスはブラウザにブロックされます）。\n「Maxfield リストをコピー」から手動で貼り付けることもできます。"}};
+  I18N['zh-CN'].lang_label = '界面语言';
+  I18N['zh-CN'].refresh = '刷新区域';
+  I18N['zh-TW'].lang_label = '介面語言';
+  I18N['zh-TW'].refresh = '重新整理區域';
+  I18N['en'].lang_label = 'Language';
+  I18N['en'].refresh = 'Refresh area';
+  I18N['ja'].lang_label = '表示言語';
+  I18N['ja'].refresh = 'エリアを更新';
+  var LANGS = [['zh-CN', '简体中文'], ['zh-TW', '繁體中文'], ['en', 'English'], ['ja', '日本語']];
   function detectLang() {
     var stored = '';
-    try { stored = String(window.localStorage.getItem('iitc-maxfield.lang') || ''); } catch (err) {}
+    try { stored = String(window.localStorage.getItem(STORE_LANG) || ''); } catch (err) {}
     if (I18N[stored]) return stored;
     var tag = '';
     try { tag = String(navigator.language || ''); } catch (err) {}
@@ -93,28 +103,35 @@ function wrapper(plugin_info) {
   }
   function shapeFromLayer(layer) {
     if (!layer) return null;
-    if (typeof layer.getRadius === 'function' && typeof layer.getLatLng === 'function') {
-      var center = toLatLng(layer.getLatLng());
-      var radius = Number(layer.getRadius());
+    var centerFn = typeof layer.getLatLng === 'function' ? layer.getLatLng : null;
+    var radius = typeof layer.getRadius === 'function'
+      ? layer.getRadius()
+      : (layer._mRadius !== undefined ? layer._mRadius
+        : (layer.options && layer.options.radius !== undefined ? layer.options.radius : undefined));
+    if (centerFn && radius !== undefined) {
+      var center = toLatLng(centerFn.call(layer));
+      radius = Number(radius);
       if (center && isFinite(radius) && radius > 0) {
         return { type: 'circle', center: center, radius: radius, source: 'memory' };
       }
-      return null;
     }
     if (typeof layer.getLatLngs === 'function') {
       var isPolygon = false;
-      if (window.L && window.L.Polygon && layer instanceof window.L.Polygon) {
-        isPolygon = true;
-      }
+      if (window.L && window.L.Polygon && layer instanceof window.L.Polygon) isPolygon = true;
+      var raw = null;
+      try { raw = layer.getLatLngs(); } catch (err) { raw = null; }
+      // Some DrawTools / Leaflet builds return nested rings even when instanceof fails.
+      if (!isPolygon && Array.isArray(raw) && raw.length && Array.isArray(raw[0])) isPolygon = true;
       if (!isPolygon) return null;
-      var ring = outerRing(layer.getLatLngs());
+      var ring = outerRing(raw);
       return ring ? { type: 'polygon', ring: ring, source: 'memory' } : null;
     }
     return null;
   }
   function shapeFromStorageItem(item) {
     if (!item || typeof item !== 'object') return null;
-    if (item.type === 'circle') {
+    var type = String(item.type || '').toLowerCase();
+    if (type === 'circle') {
       var center = toLatLng(item.latLng || item.latlng);
       var radius = Number(item.radius);
       if (center && isFinite(radius) && radius > 0) {
@@ -122,47 +139,74 @@ function wrapper(plugin_info) {
       }
       return null;
     }
-    if (item.type === 'polygon') {
+    if (type === 'polygon') {
       var ring = outerRing(item.latLngs || item.latlngs);
       return ring ? { type: 'polygon', ring: ring, source: 'storage' } : null;
     }
     return null;
+  }
+  function storageShapes(raw) {
+    var items = null;
+    try { items = JSON.parse(raw); } catch (err) { return { error: 'bad_storage' }; }
+    if (!Array.isArray(items)) return { error: 'no_shape' };
+    for (var i = items.length - 1; i >= 0; i--) {
+      var shape = shapeFromStorageItem(items[i]);
+      if (shape) return shape;
+    }
+    return { error: 'no_shape' };
   }
   function getDrawShape() {
     var dt = window.plugin && window.plugin.drawTools;
     if (dt) {
       var layers = null;
       try {
-        if (dt.drawnItems && typeof dt.drawnItems.getLayers === 'function') {
+        if (Array.isArray(dt.drawnItems)) {
+          layers = dt.drawnItems;
+        } else if (dt.drawnItems && typeof dt.drawnItems.getLayers === 'function') {
           layers = dt.drawnItems.getLayers();
         } else if (dt.drawnItems && typeof dt.drawnItems.eachLayer === 'function') {
           layers = [];
           dt.drawnItems.eachLayer(function (layer) { layers.push(layer); });
+        } else if (dt.drawnItems && dt.drawnItems._layers && typeof dt.drawnItems._layers === 'object') {
+          layers = [];
+          var keys = Object.keys(dt.drawnItems._layers);
+          for (var k = 0; k < keys.length; k++) layers.push(dt.drawnItems._layers[keys[k]]);
         }
       } catch (err) { layers = null; }
       if (Array.isArray(layers)) {
         // The LAST drawn polygon/circle wins (markers and polylines are skipped).
-        for (var i = layers.length - 1; i >= 0; i--) {
-          var shape = shapeFromLayer(layers[i]);
+        for (var li = layers.length - 1; li >= 0; li--) {
+          var shape = shapeFromLayer(layers[li]);
           if (shape) return shape;
         }
       }
     }
-    // Fallback for pages where DrawTools has not booted its in-memory layers yet.
-    var key = (dt && dt.KEY_STORAGE) || 'plugin-draw-tools-layer';
-    var raw = null;
-    try { raw = window.localStorage.getItem(key); } catch (err) { raw = null; }
-    if (!raw) {
-      return { error: dt ? 'no_shape' : 'no_drawtools' };
+    // Fallback for pages where DrawTools has not booted its in-memory layers yet,
+    // or when an MPE project uses another localStorage key.
+    var keysToTry = [];
+    function addKey(value) {
+      if (value && keysToTry.indexOf(value) < 0) keysToTry.push(value);
     }
-    var items;
-    try { items = JSON.parse(raw); } catch (err) { return { error: 'bad_storage' }; }
-    if (!Array.isArray(items)) return { error: 'no_shape' };
-    for (var j = items.length - 1; j >= 0; j--) {
-      var stored = shapeFromStorageItem(items[j]);
-      if (stored) return stored;
+    if (dt) addKey(dt.KEY_STORAGE);
+    addKey('plugin-draw-tools-layer');
+    try {
+      for (var si = 0; si < window.localStorage.length; si++) {
+        var lk = window.localStorage.key(si) || '';
+        if (lk !== 'iitc-mf-style' && lk.toLowerCase().indexOf('draw-tools') >= 0 &&
+            lk.indexOf('iitc-maxfield') !== 0) addKey(lk);
+      }
+    } catch (err) { /* ignore */ }
+    var sawBad = false;
+    for (var ki = 0; ki < keysToTry.length; ki++) {
+      var raw = null;
+      try { raw = window.localStorage.getItem(keysToTry[ki]); } catch (err) { raw = null; }
+      if (!raw) continue;
+      var found = storageShapes(raw);
+      if (!found.error) return found;
+      if (found.error === 'bad_storage') sawBad = true;
     }
-    return { error: 'no_shape' };
+    if (!dt) return { error: 'no_drawtools' };
+    return { error: sawBad ? 'bad_storage' : 'no_shape' };
   }
   function distanceMeters(lat1, lng1, lat2, lng2) {
     var rad = Math.PI / 180;
@@ -316,6 +360,9 @@ function wrapper(plugin_info) {
       '.iitc-mf-root button.iitc-mf-primary:hover{background:#33301e}',
       '.iitc-mf-root a.iitc-mf-openlink{color:#ffce00;word-break:break-all}',
       '.iitc-mf-root .iitc-mf-small{font-size:11px;color:#9a9a9a;margin-top:4px}',
+      '.iitc-mf-root .iitc-mf-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}',
+      '.iitc-mf-root .iitc-mf-bar label{display:flex;align-items:center;gap:6px;color:#d0d0d0}',
+      '.iitc-mf-root select{background:#0c0f12;border:1px solid #666;color:#e0e0e0;border-radius:0;padding:4px 6px;font:inherit}',
       '#iitc-mf-modal{position:fixed;inset:0;z-index:20000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center}',
       '#iitc-mf-modal .iitc-mf-box{width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 40px);overflow:auto;background:#161a1f;border:1px solid #666;box-shadow:0 8px 30px rgba(0,0,0,.6)}'
     ].join('\n');
@@ -378,6 +425,54 @@ function wrapper(plugin_info) {
     }
     return res;
   }
+  var refreshTimer = null;
+  function scheduleDialogRefresh() {
+    if (!P._dialogOpen) return;
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(function () {
+      refreshTimer = null;
+      if (P._dialogOpen) refreshDialog(true);
+    }, 80);
+  }
+  var drawEvents = { hook: false, iitc: false, map: false, tries: 0 };
+  function bindDrawToolsEvents() {
+    try {
+      if (!drawEvents.hook && typeof window.addHook === 'function') {
+        window.addHook('pluginDrawTools', scheduleDialogRefresh);
+        drawEvents.hook = true;
+      }
+    } catch (err) { /* ignore */ }
+    try {
+      if (!drawEvents.iitc && window.IITC && window.IITC.hooks &&
+          typeof window.IITC.hooks.on === 'function') {
+        window.IITC.hooks.on('pluginDrawTools', scheduleDialogRefresh);
+        drawEvents.iitc = true;
+      }
+    } catch (err) { /* ignore */ }
+    try {
+      if (!drawEvents.map && window.map && typeof window.map.on === 'function') {
+        window.map.on('draw:created draw:edited draw:deleted', scheduleDialogRefresh);
+        drawEvents.map = true;
+      }
+    } catch (err) { /* ignore */ }
+    if ((!drawEvents.map || (!drawEvents.hook && !drawEvents.iitc)) && drawEvents.tries++ < 30) {
+      setTimeout(bindDrawToolsEvents, 1000);
+    }
+  }
+  function langOptionsMarkup() {
+    var out = [];
+    for (var i = 0; i < LANGS.length; i++) {
+      out.push('<option value="' + esc(LANGS[i][0]) + '"' +
+        (LANGS[i][0] === LANG ? ' selected' : '') + '>' + esc(LANGS[i][1]) + '</option>');
+    }
+    return out.join('');
+  }
+  function syncToolboxLink() {
+    var link = document.getElementById('iitc-mf-update-link');
+    if (!link) return;
+    link.textContent = t('title');
+    link.title = t('link_title');
+  }
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
@@ -386,6 +481,10 @@ function wrapper(plugin_info) {
   function bodyMarkup() {
     return [
       '<div class="iitc-mf-body">',
+      '  <div class="iitc-mf-bar">',
+      '    <label>' + esc(t('lang_label')) + ' <select id="iitc-mf-lang">' + langOptionsMarkup() + '</select></label>',
+      '    <button type="button" class="iitc-mf-btn" id="iitc-mf-refresh">' + esc(t('refresh')) + '</button>',
+      '  </div>',
       '  <div class="iitc-mf-status info" id="iitc-mf-status"></div>',
       '  <div class="iitc-mf-small">' + esc(t('desc')) + '</div>',
       '  <label class="iitc-mf-line">' + esc(t('list_label')) + '<textarea id="iitc-mf-text" readonly></textarea></label>',
@@ -422,7 +521,10 @@ function wrapper(plugin_info) {
       var $content = null;
       var nativeClose = function () {
         try { if ($content) $content.dialog('destroy'); } catch (err) { /* ignore */ }
-        if (P._dialogRef === $content) P._dialogRef = null;
+        if (P._dialogRef === $content) {
+          P._dialogRef = null;
+          P._dialogOpen = false;
+        }
         if (P._closeDialog === nativeClose) P._closeDialog = null;
       };
       $content = window.dialog({
@@ -453,13 +555,19 @@ function wrapper(plugin_info) {
       var closeFallback = function () {
         if (modal.parentNode) modal.parentNode.removeChild(modal);
         document.removeEventListener('keydown', onKey);
+        if (P._dialogRef === modal) {
+          P._dialogRef = null;
+          P._dialogOpen = false;
+        }
         if (P._closeDialog === closeFallback) P._closeDialog = null;
       };
       P._closeDialog = closeFallback;
+      P._dialogRef = modal;
       document.addEventListener('keydown', onKey);
       document.getElementById('iitc-mf-close').addEventListener('click', closeFallback);
       modal.addEventListener('click', function (e) { if (e.target === modal) closeFallback(); });
     }
+    P._dialogOpen = true;
     var baseInput = document.getElementById('iitc-mf-base');
     var openCheck = document.getElementById('iitc-mf-open');
     baseInput.value = baseUrl();
@@ -473,6 +581,22 @@ function wrapper(plugin_info) {
     });
     openCheck.addEventListener('change', function () {
       setStore(STORE_OPEN, openCheck.checked ? '1' : '0');
+    });
+    var langSel = document.getElementById('iitc-mf-lang');
+    langSel.addEventListener('change', function () {
+      var value = baseInput.value.trim();
+      if (!/^https?:\/\//i.test(value)) value = 'http://' + value;
+      setStore(STORE_BASE, value.replace(/\/+$/, '') || DEFAULT_BASE);
+      setStore(STORE_OPEN, openCheck.checked ? '1' : '0');
+      var next = String(langSel.value || '');
+      if (!I18N[next]) next = 'zh-CN';
+      LANG = next;
+      setStore(STORE_LANG, LANG);
+      syncToolboxLink();
+      openDialog();
+    });
+    document.getElementById('iitc-mf-refresh').addEventListener('click', function () {
+      refreshDialog(true);
     });
     document.getElementById('iitc-mf-copy').addEventListener('click', function () {
       var res = refreshDialog(false);
@@ -560,6 +684,7 @@ function wrapper(plugin_info) {
       });
     });
     refreshDialog(true);
+    bindDrawToolsEvents();
   }
   function addToolboxLink() {
     var toolbox = document.getElementById('toolbox');
@@ -579,10 +704,12 @@ function wrapper(plugin_info) {
       openDialog();
     });
     toolbox.appendChild(link);
+    syncToolboxLink();
   }
   function setup() {
     injectCss();
     addToolboxLink();
+    bindDrawToolsEvents();
     P.collect = collect;
     P.maxfieldText = maxfieldText;
     P.multiExportText = multiExportText;

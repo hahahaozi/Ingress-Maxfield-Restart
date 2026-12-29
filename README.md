@@ -765,8 +765,9 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
 浏览器用户脚本：`server/static/iitc-maxfield.user.js`（页面地址
 `/static/iitc-maxfield.user.js`，支持 Tampermonkey / Violentmonkey，IITC 页面为
 `https://intel.ingress.com/*`）。它给 IITC 右侧工具箱追加 **Update to Maxfield**。
-用户脚本版本 1.1.0：界面文案跟随浏览器语言（简体中文 / 繁體中文 / English / 日本語），
-可用 `localStorage['iitc-maxfield.lang']` 强制指定；在真实 IITC 中通过原生
+用户脚本版本 1.2.0：界面文案跟随浏览器语言（简体中文 / 繁體中文 / English / 日本語），
+也可在弹窗顶部「界面语言」下拉框手动切换（保存到
+`localStorage['iitc-maxfield.lang']`）；在真实 IITC 中通过原生
 `window.dialog` 打开，整体为 IITC 深色 + 金色强调的经典插件风格。
 
 ### 安装与使用
@@ -781,6 +782,8 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
 4. 点右侧工具箱 **Update to Maxfield**：弹窗显示区域类型/半径（或多边形顶点数）与
    找到的 portal 数、可编辑的 Maxfield 列表（原生格式，含 keys）。可点「复制 Maxfield 列表」
    或「复制 Multi Export 格式」手动粘贴，也可直接「上传到 Maxfield」。
+   弹窗打开后再绘制/编辑/删除 Draw tools 图形会自动刷新（读取
+   `pluginDrawTools` 事件与地图的 `draw:created/edited/deleted` 事件），也可手动点「刷新区域」。
 5. 上传前可在弹窗「Maxfield 地址与选项」里修改 Maxfield 地址（默认
    `http://127.0.0.1:8010`，保存在浏览器 `localStorage` 的 `iitc-maxfield.baseUrl`）；
    勾选「上传后打开 Maxfield」会新开 `?iitc=<id>` 页面。
@@ -792,9 +795,12 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
 - 区域判定：Polygon 用外环射线法（边界 0.5 m 容差），Circle 用球面距离
   （`radius + 0.5 m` 容差）；只收集当前 `window.portals` 中已加载的 portal。
   portal 名称里的 `;` 换成 `,`、`#` 换成全角 `＃`，避免破坏原生列表格式。
+- 形状读取兼容：优先读 Draw tools 内存中的 `drawnItems`（圆的 `getRadius/getLatLng`、
+  多边形的 `getLatLngs`），内存为空时回退扫描 `plugin-draw-tools-layer` 等本地存储
+  中含 `draw-tools` 的 key（兼容 MPE 项目和旧版存储格式）。
 - keys 取自 IITC 的 `plugin.keys.keys[guid]`；没有 key 时写 0 并省略。
-- 多语言支持：`zh-CN` / `zh-TW` / `en` / `ja` 四套文案随浏览器语言自动选择
-  （`iitc-maxfield.lang` 可覆盖为 `zh-CN`、`zh-TW`、`en` 或 `ja`）。
+- 多语言支持：`zh-CN` / `zh-TW` / `en` / `ja` 四套文案随浏览器语言自动选择，
+  也可在弹窗内手动切换（`iitc-maxfield.lang` 可覆盖为 `zh-CN`、`zh-TW`、`en` 或 `ja`）。
 - 弹窗样式：IITC 内优先使用 `window.dialog` 原生对话框（标题栏与拖动由 IITC 提供）；
   无 `window.dialog` 的环境（如本地预览）使用同风格的回退弹窗。
 - 上传走 `POST /api/iitc/import`，后端统一把 `lat/lon` 规范成 7 位小数并生成
