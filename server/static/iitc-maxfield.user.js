@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IITC: Update to Maxfield
 // @namespace    https://github.com/hahahaozi/Ingress-Maxfield-Restart
-// @version      1.3.1
+// @version      1.3.2
 // @description  Collect portals inside the last DrawTools polygon/circle and send them to Ingress Maxfield
 // @author       Ingress Maxfield
 // @match        https://intel.ingress.com/*
@@ -21,6 +21,7 @@ function wrapper(plugin_info) {
   var STORE_LANG = 'iitc-maxfield.lang';
   var EARTH_RADIUS_M = 6371008.8;
   var MAX_PORTALS = 5000;
+  var REFRESH_TIMEOUT_MS = 90000;
   var I18N = {"zh-CN":{"title":"Update to Maxfield","close":"关闭","desc":"读取 Draw tools 最后绘制的 Polygon / Circle，以及当前页面已加载的所有 portal。","list_label":"Maxfield 列表（可手动复制粘贴）","options":"Maxfield 地址与选项","base_label":"Maxfield 地址","open_after":"上传后打开 Maxfield","open_hint":"如果 Maxfield 页面已经打开，它会在约 2 秒内自动接收并填入 portal。未勾选“上传后打开”时不会新开标签页。","copy_me":"复制 Multi Export 格式","copy":"复制 Maxfield 列表","send":"上传到 Maxfield","link_title":"读取 Draw tools 最后绘制的 Polygon/Circle 内的 portal 并上传到 Ingress Maxfield","shape_circle":"圆形 · 半径 {0} m","shape_polygon":"多边形 · {0} 个顶点","found":"范围内找到 {0} 个 portal","too_many":"portal 数量超过 Maxfield 上限 {0}，请缩小绘制区域后重试。","no_portals":"请缩小地图、确保当前视野内的 portal 已全部加载后重试。","err_no_drawtools":"未找到 Draw Tools 插件。请确认已启用 IITC 的 Draw tools。","err_no_shape":"没有找到已绘制的 Polygon 或 Circle。请先用 Draw tools 绘制区域（取最后绘制的一个）。","err_bad_storage":"读取 Draw Tools 数据失败，请重新绘制或刷新页面后重试。","err_read":"读取绘制区域失败：{0}","read_failed":"读取失败","copied_max":"已复制 Maxfield 列表（{0} 个 portal）","copied_me":"已复制 Multi Export 格式（{0} 个 portal）","uploading":"正在上传 {0} 个 portal 到 {1} …","uploaded":"已上传 {0} 个 portal（导入 #{1}）。","rejected_part":" 忽略无效项 {0} 个。","open_view":"打开 Maxfield 查看 → {0}","timeout":"请求超时","upload_failed":"上传失败：{0}。\n请检查 Maxfield 是否已启动、地址是否正确。\nhttps 的 IITC 页面需要可访问的 https 地址或本机地址；地址为 127.0.0.1/localhost 时，请在浏览器弹窗中允许访问本地网络（http 远程地址会被浏览器拦截）。\n也可以点“复制 Maxfield 列表”手动粘贴。"},"zh-TW":{"title":"Update to Maxfield","close":"關閉","desc":"讀取 Draw tools 最後繪製的 Polygon / Circle，以及當前頁面已載入的所有 portal。","list_label":"Maxfield 列表（可手動複製貼上）","options":"Maxfield 地址與選項","base_label":"Maxfield 地址","open_after":"上傳後開啟 Maxfield","open_hint":"如果 Maxfield 頁面已經開啟，它會在約 2 秒內自動接收並填入 portal。未勾選“上傳後開啟”時不會新開標籤頁。","copy_me":"複製 Multi Export 格式","copy":"複製 Maxfield 列表","send":"上傳到 Maxfield","link_title":"讀取 Draw tools 最後繪製的 Polygon/Circle 內的 portal 並上傳到 Ingress Maxfield","shape_circle":"圓形 · 半徑 {0} m","shape_polygon":"多邊形 · {0} 個頂點","found":"範圍內找到 {0} 個 portal","too_many":"portal 數量超過 Maxfield 上限 {0}，請縮小繪製區域後重試。","no_portals":"請縮小地圖、確保當前視野內的 portal 已全部載入後重試。","err_no_drawtools":"未找到 Draw Tools 外掛。請確認已啟用 IITC 的 Draw tools。","err_no_shape":"沒有找到已繪製的 Polygon 或 Circle。請先用 Draw tools 繪製區域（取最後繪製的一個）。","err_bad_storage":"讀取 Draw Tools 資料失敗，請重新繪製或重新整理頁面後重試。","err_read":"讀取繪製區域失敗：{0}","read_failed":"讀取失敗","copied_max":"已複製 Maxfield 列表（{0} 個 portal）","copied_me":"已複製 Multi Export 格式（{0} 個 portal）","uploading":"正在上傳 {0} 個 portal 到 {1} …","uploaded":"已上傳 {0} 個 portal（匯入 #{1}）。","rejected_part":" 忽略無效項 {0} 個。","open_view":"開啟 Maxfield 檢視 → {0}","timeout":"請求超時","upload_failed":"上傳失敗：{0}。\n請檢查 Maxfield 是否已啟動、地址是否正確。\nhttps 的 IITC 頁面需要可訪問的 https 地址或本機地址；地址為 127.0.0.1/localhost 時，請在瀏覽器彈窗中允許訪問本地網路（http 遠端地址會被瀏覽器攔截）。\n也可以點“複製 Maxfield 列表”手動貼上。"},"en":{"title":"Update to Maxfield","close":"Close","desc":"Reads the last Polygon / Circle drawn with Draw tools, and portals already loaded on this page.","list_label":"Maxfield list (copy/paste manually)","options":"Maxfield URL & options","base_label":"Maxfield URL","open_after":"Open Maxfield after upload","open_hint":"If the Maxfield page is already open, it receives and fills the portals automatically within about 2 seconds. Leaving this unchecked opens no new tab.","copy_me":"Copy Multi Export format","copy":"Copy Maxfield list","send":"Upload to Maxfield","link_title":"Collect portals inside the last Draw tools Polygon/Circle and upload them to Ingress Maxfield","shape_circle":"Circle · radius {0} m","shape_polygon":"Polygon · {0} vertices","found":"Portals found in area: {0}","too_many":"Portal count exceeds the Maxfield limit of {0}; shrink the drawn area and try again.","no_portals":"Zoom in and make sure all portals in the current view are loaded, then try again.","err_no_drawtools":"Draw Tools plugin not found. Make sure IITC Draw tools is enabled.","err_no_shape":"No drawn Polygon or Circle found. Draw an area with Draw tools first (the last drawn one is used).","err_bad_storage":"Failed to read Draw Tools data. Redraw or reload the page and try again.","err_read":"Failed to read drawn area: {0}","read_failed":"Read failed","copied_max":"Copied Maxfield list ({0} portals)","copied_me":"Copied Multi Export format ({0} portals)","uploading":"Uploading {0} portals to {1} …","uploaded":"Uploaded {0} portals (import #{1}).","rejected_part":" Ignored {0} invalid item(s).","open_view":"Open Maxfield → {0}","timeout":"Request timed out","upload_failed":"Upload failed: {0}.\nCheck that Maxfield is running and the URL is correct.\nAn https IITC page needs an accessible https URL or a local address; for 127.0.0.1/localhost allow local network access in the browser prompt (remote http URLs are blocked by the browser).\nYou can also click “Copy Maxfield list” and paste it manually."},"ja":{"title":"Update to Maxfield","close":"閉じる","desc":"Draw tools で最後に描いた Polygon / Circle と、このページに読み込まれている Portal を取得します。","list_label":"Maxfield リスト（手動でコピー＆ペースト可）","options":"Maxfield アドレスとオプション","base_label":"Maxfield アドレス","open_after":"アップロード後に Maxfield を開く","open_hint":"Maxfield ページが既に開いている場合、約 2 秒以内に自動で受け取り Portal を入力します。チェックしない場合は新しいタブを開きません。","copy_me":"Multi Export 形式をコピー","copy":"Maxfield リストをコピー","send":"Maxfield にアップロード","link_title":"Draw tools で最後に描いた Polygon/Circle 内の Portal を取得し Ingress Maxfield にアップロード","shape_circle":"円 · 半径 {0} m","shape_polygon":"多角形 · {0} 頂点","found":"範囲内に {0} 個の Portal が見つかりました","too_many":"Portal 数が Maxfield の上限 {0} を超えています。描画範囲を小さくして再試行してください。","no_portals":"地図を拡大し、現在の表示範囲の Portal がすべて読み込まれてから再試行してください。","err_no_drawtools":"Draw Tools プラグインが見つかりません。IITC の Draw tools が有効か確認してください。","err_no_shape":"描画された Polygon または Circle が見つかりません。先に Draw tools で範囲を描いてください（最後に描いたものを使用）。","err_bad_storage":"Draw Tools データを読み込めませんでした。描き直すかページを再読み込みして再試行してください。","err_read":"描画範囲の読み込みに失敗しました：{0}","read_failed":"読み込み失敗","copied_max":"Maxfield リストをコピーしました（{0} 個の Portal）","copied_me":"Multi Export 形式をコピーしました（{0} 個の Portal）","uploading":"{0} 個の Portal を {1} にアップロード中 …","uploaded":"{0} 個の Portal をアップロードしました（インポート #{1}）。","rejected_part":" 無効な {0} 件を無視しました。","open_view":"Maxfield を開いて見る → {0}","timeout":"リクエストがタイムアウトしました","upload_failed":"アップロードに失敗しました：{0}。\nMaxfield が起動しているか、アドレスが正しいか確認してください。\nhttps の IITC ページでは、アクセス可能な https アドレスまたはローカルアドレスが必要です。127.0.0.1/localhost の場合はブラウザの確認でローカルネットワークへのアクセスを許可してください（http のリモートアドレスはブラウザにブロックされます）。\n「Maxfield リストをコピー」から手動で貼り付けることもできます。"}};
   I18N['zh-CN'].lang_label = '界面语言';
   I18N['zh-CN'].refresh = '刷新区域';
@@ -31,21 +32,25 @@ function wrapper(plugin_info) {
   I18N['ja'].lang_label = '表示言語';
   I18N['ja'].refresh = 'エリアを更新';
   I18N['zh-CN'].refresh_running = '正在按高细节刷新区域 Portal 数据…';
-  I18N['zh-CN'].refresh_timeout = '区域刷新等待超时，已重新读取当前已加载的 portal。';
+  I18N['zh-CN'].refresh_timeout = '区域刷新等待超时（已等 {0} 秒）；已读取当前已加载的 {1} 个 portal，后续加载完成会自动更新。';
   I18N['zh-CN'].refresh_unavailable = '当前 IITC 不支持主动刷新地图数据，请手动移动或缩放地图后重试。';
   I18N['zh-CN'].refresh_failed = '刷新区域失败：{0}';
   I18N['zh-TW'].refresh_running = '正在依高細節重新整理區域 Portal 資料…';
-  I18N['zh-TW'].refresh_timeout = '區域重新整理逾時，已重新讀取目前已載入的 portal。';
+  I18N['zh-TW'].refresh_timeout = '區域重新整理逾時（已等 {0} 秒）；已讀取目前已載入的 {1} 個 portal，之後載入完成會自動更新。';
   I18N['zh-TW'].refresh_unavailable = '目前 IITC 不支援主動重新整理地圖資料，請手動移動或縮放地圖後重試。';
   I18N['zh-TW'].refresh_failed = '重新整理區域失敗：{0}';
   I18N['en'].refresh_running = 'Refreshing area portal data at high detail…';
-  I18N['en'].refresh_timeout = 'Area refresh timed out; re-read the portals currently loaded.';
+  I18N['en'].refresh_timeout = 'Area refresh timed out after {0}s; read the {1} portal(s) currently loaded — it will update automatically when loading finishes.';
   I18N['en'].refresh_unavailable = 'This IITC build cannot refresh map data directly. Move or zoom the map and try again.';
   I18N['en'].refresh_failed = 'Area refresh failed: {0}';
   I18N['ja'].refresh_running = 'エリアの Portal データを高精細で更新中…';
-  I18N['ja'].refresh_timeout = 'エリア更新がタイムアウトしました。現在読み込まれている Portal を再取得しました。';
+  I18N['ja'].refresh_timeout = 'エリア更新が {0} 秒でタイムアウトしました。現在読み込まれている {1} 個の Portal を取得済みで、読み込み完了後に自動更新します。';
   I18N['ja'].refresh_unavailable = 'この IITC ではマップデータを直接更新できません。地図を移動またはズームしてから再試行してください。';
   I18N['ja'].refresh_failed = 'エリア更新に失敗しました：{0}';
+  I18N['zh-CN'].refresh_progress = '正在按高细节刷新区域 Portal 数据…已等待 {0} 秒，已读取 {1} 个 portal。';
+  I18N['zh-TW'].refresh_progress = '正在依高細節重新整理區域 Portal 資料…已等待 {0} 秒，已讀取 {1} 個 portal。';
+  I18N['en'].refresh_progress = 'Refreshing area portal data at high detail… {0}s elapsed, {1} portal(s) read so far.';
+  I18N['ja'].refresh_progress = 'エリアの Portal データを高精細で更新中…経過 {0} 秒、{1} 個の Portal を読み込み済み。';
   var LANGS = [['zh-CN', '简体中文'], ['zh-TW', '繁體中文'], ['en', 'English'], ['ja', '日本語']];
   function detectLang() {
     var stored = '';
@@ -505,11 +510,27 @@ function wrapper(plugin_info) {
       clearTimeout(P._refreshTimer);
       P._refreshTimer = null;
     }
+    if (P._refreshTick) {
+      clearInterval(P._refreshTick);
+      P._refreshTick = null;
+    }
     P._refreshing = false;
     restoreDataZoom();
     var btn = document.getElementById('iitc-mf-refresh');
     if (btn) btn.disabled = false;
     refreshDialog(true);
+  }
+  function refreshProgressStatus() {
+    var elapsed = Math.max(0, Math.round((Date.now() - (P._refreshStartedAt || Date.now())) / 1000));
+    var count = (P.lastCollect && P.lastCollect.ok) ? P.lastCollect.portals.length : 0;
+    setStatus(t('refresh_progress', elapsed, count), 'info');
+  }
+  function updateRefreshProgress() {
+    if (!P._refreshing) return;
+    if (P._dialogOpen) {
+      refreshDialog(false);
+      refreshProgressStatus();
+    }
   }
   function onMapDataRefreshEnd() {
     if (P._refreshing) {
@@ -548,20 +569,24 @@ function wrapper(plugin_info) {
       return;
     }
     P._refreshing = true;
+    P._refreshStartedAt = Date.now();
     var btn = document.getElementById('iitc-mf-refresh');
     if (btn) btn.disabled = true;
     forceHighDataZoom();
     setStatus(t('refresh_running'), 'info');
+    P._refreshTick = setInterval(updateRefreshProgress, 1000);
+    var timeoutMs = P._refreshTimeoutMs || REFRESH_TIMEOUT_MS;
     P._refreshTimer = setTimeout(function () {
       P._refreshTimer = null;
       if (!P._refreshing) return;
+      var elapsed = Math.max(0, Math.round((Date.now() - (P._refreshStartedAt || Date.now())) / 1000));
       finishAreaRefresh();
       if (P.lastCollect && P.lastCollect.ok) {
         var res = P.lastCollect;
         setStatus(shapeLabel(res.shape) + '\n' + t('found', res.portals.length) +
-          '\n' + t('refresh_timeout'), 'info');
+          '\n' + t('refresh_timeout', elapsed, res.portals.length), 'info');
       }
-    }, 15000);
+    }, timeoutMs);
     try {
       target.refresh();
     } catch (err) {
@@ -642,7 +667,8 @@ function wrapper(plugin_info) {
     } catch (err) { /* ignore */ }
     var openLink = document.querySelector('#iitc-mf-open-url a');
     if (openLink) openLink.textContent = t('open_view', openLink.getAttribute('href') || '');
-    if (P.lastCollect) renderCollectStatus(P.lastCollect);
+    if (P._refreshing) refreshProgressStatus();
+    else if (P.lastCollect) renderCollectStatus(P.lastCollect);
   }
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {

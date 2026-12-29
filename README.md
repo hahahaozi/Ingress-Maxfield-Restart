@@ -767,7 +767,7 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
 浏览器用户脚本：`server/static/iitc-maxfield.user.js`（页面地址
 `/static/iitc-maxfield.user.js`，支持 Tampermonkey / Violentmonkey，IITC 页面为
 `https://intel.ingress.com/*`）。它给 IITC 右侧工具箱追加 **Update to Maxfield**。
-用户脚本版本 1.3.1：界面文案跟随浏览器语言（简体中文 / 繁體中文 / English / 日本語），
+用户脚本版本 1.3.2：界面文案跟随浏览器语言（简体中文 / 繁體中文 / English / 日本語），
 也可在弹窗顶部「界面语言」下拉框手动切换（保存到
 `localStorage['iitc-maxfield.lang']`），切换语言只即时更新界面文案，不重建弹窗，
 已找到的 portal 列表和填写的数据不会丢失；在真实 IITC 中通过原生
@@ -806,7 +806,9 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
   Maxfield 列表均为插件内置实现，不依赖 Show All Portals、Multi Export 等其他插件。
   多个绘制图形中只使用最后绘制的 Polygon / Circle。「刷新区域」会仿照 Show All Portals
   暂时把 IITC 的 `getDataZoomForMapZoom` 设为 17 并调用 `mapDataRequest.refresh()`
-  （对应当前视野；完成后恢复原设置，15 秒未收到 `mapDataRefreshEnd` 则直接用已加载数据）。
+  （对应当前视野；完成后恢复原设置）。高细节会请求更多瓦片，IITC 默认重试/排队延迟较长，
+  因此等待上限为 90 秒：等待期间每秒用当前已加载的 portal 刷新列表并显示已等待秒数与数量；
+  超时后直接读取当前已加载的数据，之后收到 `mapDataRefreshEnd` 仍会自动更新列表。
   它仍只加载**当前地图视野**内的 portal：如果形状超出视野，请缩小/移动地图让区域进入视野后再刷新；
   不点刷新时不会额外请求或显示视野之外的 portal。
 - 形状读取兼容：优先读 Draw tools 内存中的 `drawnItems`（圆的 `getRadius/getLatLng`、
