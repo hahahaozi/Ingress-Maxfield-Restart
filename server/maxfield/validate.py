@@ -95,14 +95,40 @@ def collect_fields(graph):
     return fields
 
 
+def has_under_field_violation(graph, portals_gno, portals_dists,
+                              under_field_limit):
+    """Fast check: is any link (origin under a prior field) too long?
+
+    Links that are not under a field (for example the outer convex-hull
+    boundary) are explicitly ignored.  Returns the first violating link
+    as ``(origin, destination, length)`` or ``None``.
+    """
+    if not under_field_limit or under_field_limit <= 0:
+        return None
+    limit = float(under_field_limit)
+    links = sorted(graph.edges,
+                   key=lambda edge: graph.edges[edge]['order'])
+    completed = []
+    for link in links:
+        edge = graph.edges[link]
+        is_existing = bool(edge.get('existing'))
+        origin, dest = int(link[0]), int(link[1])
+        length = int(portals_dists[origin, dest])
+        if not is_existing and length > limit + 1e-6:
+            point = portals_gno[origin]
+            for verts in completed:
+                if _point_in_triangle(point, portals_gno[list(verts)]):
+                    return (origin, dest, length)
+        for fld in edge.get('fields', []):
+            completed.append(tuple(sorted(int(i) for i in fld)))
+    return None
+
+
 def validate_plan(graph, portals_gno, portals_dists,
                   under_field_limit=2000.0):
     """
-    Check a completed plan against the hard link-length rule and the
-    link-crossing rule.  The length limit applies to every link,
-    including pre-existing links.  ``under_field`` / ``covered_by`` are
-    still reported for new links so the UI can annotate construction
-    order.
+    Check a completed plan against the under-field link-length rule and
+    the link-crossing rule.
 
     Inputs:
       graph :: networkx.DiGraph
@@ -112,8 +138,8 @@ def validate_plan(graph, portals_gno, portals_dists,
       portals_dists :: (N, N) integer array
         Spherical distances in meters.
       under_field_limit :: float or None
-        Hard maximum link length in metres for all links. 0 or None
-        disables the check.
+        Maximum link length (meters) from a portal that is under a
+        field. 0 or None disables the check.
 
     Returns: report
       report :: dict with keys
@@ -137,23 +163,24 @@ def validate_plan(graph, portals_gno, portals_dists,
     field_index = {tuple(sorted(f['vertices'])): i
                    for i, f in enumerate(fields)}
     for link in links:
-        is_existing = bool(graph.edges[link].get('existing'))
+        if graph.edges[link].get('existing'):
+            continue
         order = int(graph.edges[link]['order'])
         origin = int(link[0])
         dest = int(link[1])
         length = int(portals_dists[origin, dest])
         covering = None
-        if (not is_existing and under_field_limit and
-                under_field_limit > 0):
+        if under_field_limit and under_field_limit > 0:
             point = portals_gno[origin]
             for fid, verts in completed:
                 inside = _point_in_triangle(point, portals_gno[verts])
                 if inside:
                     covering = fid
                     break
-        violation = bool(under_field_limit and
+        violation = bool(covering is not None and
+                         under_field_limit and
                          under_field_limit > 0 and
-                         length > under_field_limit + 1e-6)
+                         length > under_field_limit)
         link_info.append({
             'order': order,
             'origin': origin,
@@ -161,7 +188,6 @@ def validate_plan(graph, portals_gno, portals_dists,
             'length': length,
             'under_field': covering is not None,
             'covered_by': covering,
-            'existing': is_existing,
             'violation': violation})
         #
         # Add fields completed by this link, now that the link has

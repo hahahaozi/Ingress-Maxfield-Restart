@@ -54,7 +54,7 @@ class Plan:
     def __init__(self, portals, num_agents=1, verbose=False,
                  field_strategy='maximize', field_max_depth=None,
                  field_start=None, zone_of=None, zone_strict=None,
-                 existing_links=None, link_limit=None):
+                 existing_links=None, under_field_limit=None):
         """
         Initialize a new Plan object.
 
@@ -87,10 +87,11 @@ class Plan:
             Optional per-zone flags (aligned with zone ids): True marks
             a "禁止串区" zone whose construction order should avoid
             crossing into other zones. Soft check only.
-          link_limit :: float or None
-            Hard maximum length in metres for every link. ``None`` or a
-            value <= 0 disables the limit. Fewer links than this limit
-            are rejected during generation.
+          under_field_limit :: float or None
+            Hard maximum length in metres for links whose origin portal
+            is already under a field when the link is thrown. Links not
+            under any field (including the outer convex-hull boundary)
+            are not limited. ``None`` or a value <= 0 disables the limit.
 
         Returns: a new Planner object
         """
@@ -103,11 +104,11 @@ class Plan:
         self.pinned_start = False
         self.zone_of = list(zone_of) if zone_of else []
         self.zone_strict = list(zone_strict) if zone_strict else []
-        if link_limit is not None:
-            link_limit = float(link_limit)
-            if link_limit <= 0:
-                link_limit = None
-        self.link_limit = link_limit
+        if under_field_limit is not None:
+            under_field_limit = float(under_field_limit)
+            if under_field_limit <= 0:
+                under_field_limit = None
+        self.under_field_limit = under_field_limit
         #
         # Basic validation
         #
@@ -157,10 +158,6 @@ class Plan:
             self.graph.add_node(i)
             self.graph.nodes[i]['sbul'] = portal['sbul']
             self.graph.nodes[i]['keys'] = portal['keys']
-        # Shared with Field.add_link / Generator so every new link can be
-        # checked against the hard length limit during construction.
-        self.graph.graph['_portals_ll'] = self.portals_ll
-        self.graph.graph['_link_limit'] = self.link_limit
         #
         # Pre-existing links drawn/supplied by the user.  They are seeded
         # directly into the graph so every generated plan reuses them:
@@ -180,16 +177,6 @@ class Plan:
             key = (min(a, b), max(a, b))
             if key in seen:
                 continue
-            if self.link_limit is not None:
-                length = int(self.portals_dists[a, b])
-                if length > self.link_limit + 1e-6:
-                    raise ValueError(
-                        'Existing link {0}-{1} ({2} – {3}) is {4} m long, '
-                        'exceeding the hard link limit of {5:g} m; remove it '
-                        'or raise the link length limit.'.format(
-                            a, b, self.portals[a].get('name', a),
-                            self.portals[b].get('name', b), length,
-                            self.link_limit))
             seen.add(key)
             self.graph.add_edge(a, b, order=-len(seen), reversible=False,
                                 fields=[], depends=[], existing=True)
@@ -347,9 +334,9 @@ class Plan:
                 isinstance(getattr(result, 'graph', None), dict)
                 and result.graph.get('_reject') == 'crossing_existing'
                 for result in failed)
-            too_long = any(
+            under_field_too_long = any(
                 isinstance(getattr(result, 'graph', None), dict)
-                and result.graph.get('_reject') == 'link_too_long'
+                and result.graph.get('_reject') == 'under_field_too_long'
                 for result in failed)
             hint = ''
             if existing_conflict:
@@ -358,17 +345,14 @@ class Plan:
                     "link (existing links are treated as fixed). Remove or "
                     "redraw existing links that cut across the portal set, "
                     "or use a portal set compatible with them.")
-            if too_long:
+            if under_field_too_long:
                 hint += (
-                    " Some attempts were discarded because they required "
-                    "links longer than the hard link limit " +
-                    ("{0:g} m".format(self.link_limit)
-                     if self.link_limit else "(disabled)") +
-                    "; add more portals inside the area or raise the limit.")
-            if self.link_limit:
-                hint += (
-                    " Hard link length limit is {0:g} m; every link must "
-                    "stay within it.".format(self.link_limit))
+                    " Some attempts were discarded because a link whose "
+                    "origin is under a field exceeded the under-field link "
+                    "limit ({0:g} m). Links not under any field are not "
+                    "limited; add more portals inside the area or raise "
+                    "the under-field limit.".format(
+                        self.under_field_limit or 0))
             raise RuntimeError(
                 "Unable to generate any valid fielding plan from this "
                 "portal set after {0} iterations. The portals may be "

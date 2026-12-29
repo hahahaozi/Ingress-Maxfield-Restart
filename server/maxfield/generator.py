@@ -192,22 +192,6 @@ class Generator:
             graph.graph['_reject'] = 'no-solution'
             return graph
         #
-        # Hard maximum link length: every new link in the completed plan
-        # must stay within the configured limit, otherwise the whole
-        # solution is invalid and discarded by the optimizer.
-        #
-        link_limit = getattr(self.plan, 'link_limit', None)
-        if link_limit is not None:
-            for u, v in graph.edges:
-                if graph.edges[u, v].get('existing'):
-                    continue
-                if int(self.plan.portals_dists[u, v]) > link_limit + 1e-6:
-                    graph.ap = -1
-                    graph.length = np.inf
-                    graph.max_keys = np.inf
-                    graph.graph['_reject'] = 'link_too_long'
-                    return graph
-        #
         # Reject plans that would require crossing links.  Ingress
         # forbids link crossings, and the classical Maxfield
         # decomposition is not guaranteed to be planar for heavily
@@ -263,6 +247,23 @@ class Generator:
         graph.max_keys = max(0, int(np.max([
             destination_portals.count(i)-portal['keys']
             for i, portal in enumerate(self.plan.portals)]))) if destination_portals else 0
+        #
+        # Enforce the under-field link length rule: a link whose origin
+        # portal is already under a field when thrown may not be longer
+        # than the limit.  Links outside any field (including outer
+        # convex-hull links) are not restricted.
+        #
+        under_limit = getattr(self.plan, 'under_field_limit', None)
+        if under_limit:
+            from .validate import has_under_field_violation
+            if has_under_field_violation(
+                    graph, self.plan.portals_gno, self.plan.portals_dists,
+                    under_limit) is not None:
+                graph.ap = -1
+                graph.length = np.inf
+                graph.max_keys = np.inf
+                graph.graph['_reject'] = 'under_field_too_long'
+                return graph
         #
         # Save link and field numbers to graph
         #

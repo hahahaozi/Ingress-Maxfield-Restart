@@ -878,11 +878,17 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
         under_field_limit=under_field_limit)
     if validation['violations']:
         bad = max(validation['violations'], key=lambda item: item['length'])
+        try:
+            a_name = str(plan.portals[bad['origin']].get('name', '') or
+                         'portal #{0}'.format(bad['origin']))
+            b_name = str(plan.portals[bad['destination']].get('name', '') or
+                         'portal #{0}'.format(bad['destination']))
+        except Exception:
+            a_name, b_name = bad['origin'], bad['destination']
         raise ValueError(
-            '方案无效：存在超过硬性 link 长度上限（{0:g} m）的 link'
-            '（portal {1}–{2} 长 {3} m）。请增加范围内 portal、提高上限或关闭限制。'
-            .format(float(under_field_limit), bad['origin'],
-                    bad['destination'], bad['length']))
+            '方案无效：存在超过 Field 下 Link 长度上限（{0:g} m）的 link：'
+            '{1} ↔ {2}（{3} m）。请增加范围内 portal、提高上限或关闭限制。'
+            .format(float(under_field_limit), a_name, b_name, bad['length']))
     #
     # Apply validation annotations to the serialised links
     #
@@ -1695,88 +1701,6 @@ def _portals_text(items):
     return '\n'.join(lines)
 
 
-class PlanInfeasibleError(ValueError):
-    """The portal set cannot satisfy the hard link-length constraint."""
-
-
-def _portal_label(portals, index):
-    """Human-readable portal name for planner error messages."""
-    try:
-        name = str(portals[int(index)].get('name', '') or '').strip()
-    except Exception:
-        name = ''
-    return name or 'portal #{0}'.format(int(index))
-
-
-def _check_link_limit_feasibility(plan, portals, link_limit):
-    """Fail fast when the hard link limit makes a full plan impossible.
-
-    The classic (non-bamboo) Maxfield decomposition always contains every
-    convex-hull edge, and its link graph must be connected.  If either
-    condition violates the hard link limit, retrying field construction can
-    never succeed -- without this check the optimizer would keep retrying
-    for a very long time while reporting no progress.
-    """
-    if not link_limit or link_limit <= 0:
-        return
-    limit = float(link_limit)
-    perim = [int(v) for v in plan.perim_portals]
-    if len(perim) >= 2:
-        bad = []
-        for i in range(len(perim)):
-            a = perim[i]
-            b = perim[(i + 1) % len(perim)]
-            dist = float(plan.portals_dists[a, b])
-            if dist > limit + 1e-6:
-                bad.append((dist, a, b))
-        if bad:
-            bad.sort(key=lambda item: item[0], reverse=True)
-            examples = []
-            for dist, a, b in bad[:3]:
-                examples.append('{0} ↔ {1}（{2:.0f} m）'.format(
-                    _portal_label(portals, a),
-                    _portal_label(portals, b), dist))
-            raise PlanInfeasibleError(
-                '无法生成方案：portal 集合的凸包边界超过 Link 长度上限'
-                '（硬性 {0:g} m）。凸包外圈有 {1} 条边超限，最长：{2}。'
-                '非竹笋模式必须沿凸包外圈成 field，因此这个集合不可能满足'
-                '限制；请移除/替换这些远端 portal、拆成多个任务，或把 '
-                'Link 长度上限调大到至少 {3:.0f} m。也可改用竹笋模式。'
-                .format(limit, len(bad), '；'.join(examples),
-                        float(bad[0][0])))
-    # A full plan also needs every portal to be reachable using links no
-    # longer than the limit.  Check connectivity of the limit graph.
-    try:
-        dists = np.asarray(plan.portals_dists, dtype=float)
-        n = len(portals)
-        if n < 2:
-            return
-        from scipy.sparse import csr_matrix
-        from scipy.sparse.csgraph import connected_components
-        allowed = dists <= limit + 1e-6
-        np.fill_diagonal(allowed, False)
-        n_comp, labels = connected_components(
-            csr_matrix(allowed), directed=False)
-        if n_comp <= 1:
-            return
-        cross = dists.copy()
-        np.fill_diagonal(cross, np.inf)
-        cross[labels[:, None] == labels[None, :]] = np.inf
-        flat = int(np.argmin(cross))
-        a, b = divmod(flat, n)
-        best = float(cross[a, b])
-        raise PlanInfeasibleError(
-            '无法生成方案：在 {0:g} m 的硬性 Link 长度上限下，portal '
-            '集合不连通（{1} 个点群；最近的两个点群之间也需要一条 '
-            '{2:.0f} m 的 link，例如 {3} ↔ {4}）。请拆成多个任务、移除'
-            '远端 portal，或把 Link 长度上限调大。'
-            .format(limit, n_comp, best,
-                    _portal_label(portals, a),
-                    _portal_label(portals, b)))
-    except ImportError:
-        return
-
-
 def run(portals_text, params, progress=None, outdir=None,
         started_at=None, pool=None, variant=0):
     """
@@ -1899,10 +1823,7 @@ def run(portals_text, params, progress=None, outdir=None,
                 zone_of=zone_of,
                 zone_strict=zone_strict,
                 existing_links=existing_links,
-                link_limit=under_limit)
-    if mode != 'bamboo':
-        report(0.06, 'checking link-length feasibility')
-        _check_link_limit_feasibility(plan, portals, under_limit)
+                under_field_limit=under_limit)
 
     def _trial_plan(triple, depth):
         """Build one plan pinned to ``triple``; return it only if valid."""
@@ -1914,7 +1835,7 @@ def run(portals_text, params, progress=None, outdir=None,
                      zone_of=zone_of,
                      zone_strict=zone_strict,
                      existing_links=existing_links,
-                     link_limit=under_limit)
+                     under_field_limit=under_limit)
         trial.pinned_start = True
         trial.field_max_depth = depth
         try:
@@ -1990,7 +1911,7 @@ def run(portals_text, params, progress=None, outdir=None,
                          zone_of=zone_of,
                          zone_strict=zone_strict,
                          existing_links=existing_links,
-                         link_limit=under_limit)
+                         under_field_limit=under_limit)
             trial.pinned_start = True
             try:
                 graph = Generator(trial).generate(0)
@@ -2263,10 +2184,6 @@ def run_multi(portals_text, params, progress=None, outdir=None,
                 result = run(portals_text, sub, progress=_sub_progress,
                              outdir=sol_out, started_at=started, pool=pool,
                              variant=attempt)
-            except PlanInfeasibleError:
-                # Retrying different seeds cannot fix an impossible portal
-                # set (e.g. a convex-hull edge longer than the hard limit).
-                raise
             except Exception as err:  # noqa: BLE001 - one bad variant is ok
                 last_error = err
                 extra_warnings.append(

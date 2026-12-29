@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IITC: Update to Maxfield
 // @namespace    https://github.com/hahahaozi/Ingress-Maxfield-Restart
-// @version      1.0.0
+// @version      1.1.0
 // @description  Collect portals inside the last DrawTools polygon/circle and send them to Ingress Maxfield
 // @author       Ingress Maxfield
 // @match        https://intel.ingress.com/*
@@ -20,6 +20,34 @@ function wrapper(plugin_info) {
   var STORE_OPEN = 'iitc-maxfield.openAfter';
   var EARTH_RADIUS_M = 6371008.8;
   var MAX_PORTALS = 5000;
+  var I18N = {"zh-CN":{"title":"Update to Maxfield","close":"关闭","desc":"读取 Draw tools 最后绘制的 Polygon / Circle，以及当前页面已加载的所有 portal。","list_label":"Maxfield 列表（可手动复制粘贴）","options":"Maxfield 地址与选项","base_label":"Maxfield 地址","open_after":"上传后打开 Maxfield","open_hint":"如果 Maxfield 页面已经打开，它会在约 2 秒内自动接收并填入 portal。未勾选“上传后打开”时不会新开标签页。","copy_me":"复制 Multi Export 格式","copy":"复制 Maxfield 列表","send":"上传到 Maxfield","link_title":"读取 Draw tools 最后绘制的 Polygon/Circle 内的 portal 并上传到 Ingress Maxfield","shape_circle":"圆形 · 半径 {0} m","shape_polygon":"多边形 · {0} 个顶点","found":"范围内找到 {0} 个 portal","too_many":"portal 数量超过 Maxfield 上限 {0}，请缩小绘制区域后重试。","no_portals":"请缩小地图、确保当前视野内的 portal 已全部加载后重试。","err_no_drawtools":"未找到 Draw Tools 插件。请确认已启用 IITC 的 Draw tools。","err_no_shape":"没有找到已绘制的 Polygon 或 Circle。请先用 Draw tools 绘制区域（取最后绘制的一个）。","err_bad_storage":"读取 Draw Tools 数据失败，请重新绘制或刷新页面后重试。","err_read":"读取绘制区域失败：{0}","read_failed":"读取失败","copied_max":"已复制 Maxfield 列表（{0} 个 portal）","copied_me":"已复制 Multi Export 格式（{0} 个 portal）","uploading":"正在上传 {0} 个 portal 到 {1} …","uploaded":"已上传 {0} 个 portal（导入 #{1}）。","rejected_part":" 忽略无效项 {0} 个。","open_view":"打开 Maxfield 查看 → {0}","timeout":"请求超时","upload_failed":"上传失败：{0}。\n请检查 Maxfield 是否已启动、地址是否正确。\nhttps 的 IITC 页面需要可访问的 https 地址或本机地址；地址为 127.0.0.1/localhost 时，请在浏览器弹窗中允许访问本地网络（http 远程地址会被浏览器拦截）。\n也可以点“复制 Maxfield 列表”手动粘贴。"},"zh-TW":{"title":"Update to Maxfield","close":"關閉","desc":"讀取 Draw tools 最後繪製的 Polygon / Circle，以及當前頁面已載入的所有 portal。","list_label":"Maxfield 列表（可手動複製貼上）","options":"Maxfield 地址與選項","base_label":"Maxfield 地址","open_after":"上傳後開啟 Maxfield","open_hint":"如果 Maxfield 頁面已經開啟，它會在約 2 秒內自動接收並填入 portal。未勾選“上傳後開啟”時不會新開標籤頁。","copy_me":"複製 Multi Export 格式","copy":"複製 Maxfield 列表","send":"上傳到 Maxfield","link_title":"讀取 Draw tools 最後繪製的 Polygon/Circle 內的 portal 並上傳到 Ingress Maxfield","shape_circle":"圓形 · 半徑 {0} m","shape_polygon":"多邊形 · {0} 個頂點","found":"範圍內找到 {0} 個 portal","too_many":"portal 數量超過 Maxfield 上限 {0}，請縮小繪製區域後重試。","no_portals":"請縮小地圖、確保當前視野內的 portal 已全部載入後重試。","err_no_drawtools":"未找到 Draw Tools 外掛。請確認已啟用 IITC 的 Draw tools。","err_no_shape":"沒有找到已繪製的 Polygon 或 Circle。請先用 Draw tools 繪製區域（取最後繪製的一個）。","err_bad_storage":"讀取 Draw Tools 資料失敗，請重新繪製或重新整理頁面後重試。","err_read":"讀取繪製區域失敗：{0}","read_failed":"讀取失敗","copied_max":"已複製 Maxfield 列表（{0} 個 portal）","copied_me":"已複製 Multi Export 格式（{0} 個 portal）","uploading":"正在上傳 {0} 個 portal 到 {1} …","uploaded":"已上傳 {0} 個 portal（匯入 #{1}）。","rejected_part":" 忽略無效項 {0} 個。","open_view":"開啟 Maxfield 檢視 → {0}","timeout":"請求超時","upload_failed":"上傳失敗：{0}。\n請檢查 Maxfield 是否已啟動、地址是否正確。\nhttps 的 IITC 頁面需要可訪問的 https 地址或本機地址；地址為 127.0.0.1/localhost 時，請在瀏覽器彈窗中允許訪問本地網路（http 遠端地址會被瀏覽器攔截）。\n也可以點“複製 Maxfield 列表”手動貼上。"},"en":{"title":"Update to Maxfield","close":"Close","desc":"Reads the last Polygon / Circle drawn with Draw tools, and portals already loaded on this page.","list_label":"Maxfield list (copy/paste manually)","options":"Maxfield URL & options","base_label":"Maxfield URL","open_after":"Open Maxfield after upload","open_hint":"If the Maxfield page is already open, it receives and fills the portals automatically within about 2 seconds. Leaving this unchecked opens no new tab.","copy_me":"Copy Multi Export format","copy":"Copy Maxfield list","send":"Upload to Maxfield","link_title":"Collect portals inside the last Draw tools Polygon/Circle and upload them to Ingress Maxfield","shape_circle":"Circle · radius {0} m","shape_polygon":"Polygon · {0} vertices","found":"Portals found in area: {0}","too_many":"Portal count exceeds the Maxfield limit of {0}; shrink the drawn area and try again.","no_portals":"Zoom in and make sure all portals in the current view are loaded, then try again.","err_no_drawtools":"Draw Tools plugin not found. Make sure IITC Draw tools is enabled.","err_no_shape":"No drawn Polygon or Circle found. Draw an area with Draw tools first (the last drawn one is used).","err_bad_storage":"Failed to read Draw Tools data. Redraw or reload the page and try again.","err_read":"Failed to read drawn area: {0}","read_failed":"Read failed","copied_max":"Copied Maxfield list ({0} portals)","copied_me":"Copied Multi Export format ({0} portals)","uploading":"Uploading {0} portals to {1} …","uploaded":"Uploaded {0} portals (import #{1}).","rejected_part":" Ignored {0} invalid item(s).","open_view":"Open Maxfield → {0}","timeout":"Request timed out","upload_failed":"Upload failed: {0}.\nCheck that Maxfield is running and the URL is correct.\nAn https IITC page needs an accessible https URL or a local address; for 127.0.0.1/localhost allow local network access in the browser prompt (remote http URLs are blocked by the browser).\nYou can also click “Copy Maxfield list” and paste it manually."},"ja":{"title":"Update to Maxfield","close":"閉じる","desc":"Draw tools で最後に描いた Polygon / Circle と、このページに読み込まれている Portal を取得します。","list_label":"Maxfield リスト（手動でコピー＆ペースト可）","options":"Maxfield アドレスとオプション","base_label":"Maxfield アドレス","open_after":"アップロード後に Maxfield を開く","open_hint":"Maxfield ページが既に開いている場合、約 2 秒以内に自動で受け取り Portal を入力します。チェックしない場合は新しいタブを開きません。","copy_me":"Multi Export 形式をコピー","copy":"Maxfield リストをコピー","send":"Maxfield にアップロード","link_title":"Draw tools で最後に描いた Polygon/Circle 内の Portal を取得し Ingress Maxfield にアップロード","shape_circle":"円 · 半径 {0} m","shape_polygon":"多角形 · {0} 頂点","found":"範囲内に {0} 個の Portal が見つかりました","too_many":"Portal 数が Maxfield の上限 {0} を超えています。描画範囲を小さくして再試行してください。","no_portals":"地図を拡大し、現在の表示範囲の Portal がすべて読み込まれてから再試行してください。","err_no_drawtools":"Draw Tools プラグインが見つかりません。IITC の Draw tools が有効か確認してください。","err_no_shape":"描画された Polygon または Circle が見つかりません。先に Draw tools で範囲を描いてください（最後に描いたものを使用）。","err_bad_storage":"Draw Tools データを読み込めませんでした。描き直すかページを再読み込みして再試行してください。","err_read":"描画範囲の読み込みに失敗しました：{0}","read_failed":"読み込み失敗","copied_max":"Maxfield リストをコピーしました（{0} 個の Portal）","copied_me":"Multi Export 形式をコピーしました（{0} 個の Portal）","uploading":"{0} 個の Portal を {1} にアップロード中 …","uploaded":"{0} 個の Portal をアップロードしました（インポート #{1}）。","rejected_part":" 無効な {0} 件を無視しました。","open_view":"Maxfield を開いて見る → {0}","timeout":"リクエストがタイムアウトしました","upload_failed":"アップロードに失敗しました：{0}。\nMaxfield が起動しているか、アドレスが正しいか確認してください。\nhttps の IITC ページでは、アクセス可能な https アドレスまたはローカルアドレスが必要です。127.0.0.1/localhost の場合はブラウザの確認でローカルネットワークへのアクセスを許可してください（http のリモートアドレスはブラウザにブロックされます）。\n「Maxfield リストをコピー」から手動で貼り付けることもできます。"}};
+  function detectLang() {
+    var stored = '';
+    try { stored = String(window.localStorage.getItem('iitc-maxfield.lang') || ''); } catch (err) {}
+    if (I18N[stored]) return stored;
+    var tag = '';
+    try { tag = String(navigator.language || ''); } catch (err) {}
+    try {
+      if (navigator.languages && navigator.languages.length) tag = String(navigator.languages[0] || tag);
+    } catch (err) {}
+    tag = tag.toLowerCase();
+    if (/(^|-)ja(-|$)/.test(tag)) return 'ja';
+    if (/(^|-)(hant|tw|hk|mo)(-|$)/.test(tag)) return 'zh-TW';
+    if (/(^|-)zh(-|$)/.test(tag)) return 'zh-CN';
+    if (/(^|-)en(-|$)/.test(tag)) return 'en';
+    return 'en';
+  }
+  var LANG = detectLang();
+  function t(key, a, b, c) {
+    var table = I18N[LANG] || I18N.en;
+    var value = table[key];
+    if (value === undefined) value = I18N['zh-CN'][key];
+    if (value === undefined) value = key;
+    return String(value)
+      .replace(/\{0\}/g, a === undefined ? '' : String(a))
+      .replace(/\{1\}/g, b === undefined ? '' : String(b))
+      .replace(/\{2\}/g, c === undefined ? '' : String(c));
+  }
 
   function getStore(key, fallback) {
     try {
@@ -249,14 +277,14 @@ function wrapper(plugin_info) {
   function shapeLabel(shape) {
     if (!shape) return '';
     if (shape.type === 'circle') {
-      return '圆形 · 半径 ' + Math.round(shape.radius) + ' m';
+      return t('shape_circle', Math.round(shape.radius));
     }
-    return '多边形 · ' + shape.ring.length + ' 个顶点';
+    return t('shape_polygon', shape.ring.length);
   }
   var SHAPE_ERRORS = {
-    no_drawtools: '未找到 Draw Tools 插件。请确认已启用 IITC 的 Draw tools。',
-    no_shape: '没有找到已绘制的 Polygon 或 Circle。请先用 Draw tools 绘制区域（取最后绘制的一个）。',
-    bad_storage: '读取 Draw Tools 数据失败，请重新绘制或刷新页面后重试。'
+    no_drawtools: 'err_no_drawtools',
+    no_shape: 'err_no_shape',
+    bad_storage: 'err_bad_storage'
   };
 
   function injectCss() {
@@ -264,31 +292,32 @@ function wrapper(plugin_info) {
     var style = document.createElement('style');
     style.id = 'iitc-mf-style';
     style.textContent = [
-      '#iitc-mf-modal{position:fixed;inset:0;z-index:20000;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;font:13px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}',
-      '#iitc-mf-modal .iitc-mf-box{width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 40px);overflow:auto;background:#1b1f26;color:#e6e8ee;border:1px solid #3b4353;border-radius:10px;box-shadow:0 18px 60px rgba(0,0,0,.55)}',
-      '#iitc-mf-modal .iitc-mf-head{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #303746}',
-      '#iitc-mf-modal .iitc-mf-head b{font-size:15px;letter-spacing:.2px}',
-      '#iitc-mf-modal .iitc-mf-x{background:none;border:0;color:#aab2c5;font-size:22px;line-height:1;cursor:pointer;padding:0 4px}',
-      '#iitc-mf-modal .iitc-mf-x:hover{color:#fff}',
-      '#iitc-mf-modal .iitc-mf-body{padding:14px 16px}',
-      '#iitc-mf-modal .iitc-mf-status{padding:8px 10px;border-radius:6px;background:#232a36;margin-bottom:10px;white-space:pre-wrap}',
-      '#iitc-mf-modal .iitc-mf-status.ok{background:#173a2a;color:#b6f0cd}',
-      '#iitc-mf-modal .iitc-mf-status.err{background:#432126;color:#ffc2c8}',
-      '#iitc-mf-modal .iitc-mf-status.info{background:#1f3348;color:#c6e2ff}',
-      '#iitc-mf-modal label.iitc-mf-line{display:block;margin:8px 0;color:#c8cedb}',
-      '#iitc-mf-modal label.iitc-mf-inline{display:flex;align-items:center;gap:8px;margin:8px 0;color:#c8cedb}',
-      '#iitc-mf-modal input[type=text]{width:100%;box-sizing:border-box;margin-top:4px;background:#11151c;border:1px solid #3b4353;color:#e6e8ee;border-radius:5px;padding:6px 8px;font:inherit}',
-      '#iitc-mf-modal textarea{width:100%;box-sizing:border-box;height:120px;resize:vertical;background:#11151c;border:1px solid #3b4353;color:#cfd6e4;border-radius:5px;padding:8px;font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre;margin-top:4px}',
-      '#iitc-mf-modal details{margin:10px 0 4px;border:1px solid #303746;border-radius:6px;padding:6px 10px}',
-      '#iitc-mf-modal summary{cursor:pointer;color:#b7c0d4}',
-      '#iitc-mf-modal .iitc-mf-foot{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;padding:12px 16px;border-top:1px solid #303746}',
-      '#iitc-mf-modal button.iitc-mf-btn{background:#2a3242;color:#e6e8ee;border:1px solid #46506a;border-radius:6px;padding:7px 12px;font:inherit;cursor:pointer}',
-      '#iitc-mf-modal button.iitc-mf-btn:hover{background:#35405a}',
-      '#iitc-mf-modal button.iitc-mf-btn:disabled{opacity:.45;cursor:not-allowed}',
-      '#iitc-mf-modal button.iitc-mf-primary{background:#5b3df5;border-color:#7a5cff}',
-      '#iitc-mf-modal button.iitc-mf-primary:hover{background:#6c50ff}',
-      '#iitc-mf-modal a.iitc-mf-openlink{color:#9fc3ff;word-break:break-all}',
-      '#iitc-mf-modal .iitc-mf-small{font-size:12px;color:#98a2b6;margin-top:4px}'
+      '.iitc-mf-root{font:12px/1.5 Verdana,Arial,sans-serif;color:#dcdcdc}',
+      '.iitc-mf-root .iitc-mf-head{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;background:#0c0c0c;border-bottom:1px solid #55555f}',
+      '.iitc-mf-root .iitc-mf-head b{font-size:14px;color:#ffce00;letter-spacing:.1px}',
+      '.iitc-mf-root .iitc-mf-x{background:none;border:0;color:#aaa;font-size:20px;line-height:1;cursor:pointer;padding:0 4px}',
+      '.iitc-mf-root .iitc-mf-x:hover{color:#fff}',
+      '.iitc-mf-root .iitc-mf-body{padding:10px 12px}',
+      '.iitc-mf-root .iitc-mf-status{padding:6px 8px;border:1px solid #55555f;background:#0c0f12;color:#d6d6d6;margin-bottom:8px;white-space:pre-wrap}',
+      '.iitc-mf-root .iitc-mf-status.ok{border-color:#4a8f5a;background:#10241a;color:#b6ecc6}',
+      '.iitc-mf-root .iitc-mf-status.err{border-color:#a04a4a;background:#2a1414;color:#ffb8b8}',
+      '.iitc-mf-root .iitc-mf-status.info{border-color:#4f5d70;background:#10161e;color:#cdd8e6}',
+      '.iitc-mf-root label.iitc-mf-line{display:block;margin:8px 0;color:#d0d0d0}',
+      '.iitc-mf-root label.iitc-mf-inline{display:flex;align-items:center;gap:6px;margin:8px 0;color:#d0d0d0}',
+      '.iitc-mf-root input[type=text]{width:100%;box-sizing:border-box;margin-top:4px;background:#0c0f12;border:1px solid #666;color:#e0e0e0;border-radius:0;padding:5px 6px;font:inherit}',
+      '.iitc-mf-root textarea{width:100%;box-sizing:border-box;height:120px;resize:vertical;background:#0c0f12;border:1px solid #666;color:#d0d0d0;border-radius:0;padding:6px;font:12px/1.45 Consolas,monospace;white-space:pre;margin-top:4px}',
+      '.iitc-mf-root details{margin:8px 0 4px;border:1px solid #444;padding:5px 8px;background:#11151a}',
+      '.iitc-mf-root summary{cursor:pointer;color:#ffce00}',
+      '.iitc-mf-root .iitc-mf-foot{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;padding:8px 12px;border-top:1px solid #55555f}',
+      '.iitc-mf-root button.iitc-mf-btn{background:#2b2b2b;color:#e6e6e6;border:1px solid #666;border-radius:2px;padding:5px 10px;font:inherit;cursor:pointer}',
+      '.iitc-mf-root button.iitc-mf-btn:hover{background:#3a3a3a;border-color:#999}',
+      '.iitc-mf-root button.iitc-mf-btn:disabled{opacity:.45;cursor:not-allowed}',
+      '.iitc-mf-root button.iitc-mf-primary{border-color:#ffce00;color:#ffce00;background:#262418}',
+      '.iitc-mf-root button.iitc-mf-primary:hover{background:#33301e}',
+      '.iitc-mf-root a.iitc-mf-openlink{color:#ffce00;word-break:break-all}',
+      '.iitc-mf-root .iitc-mf-small{font-size:11px;color:#9a9a9a;margin-top:4px}',
+      '#iitc-mf-modal{position:fixed;inset:0;z-index:20000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center}',
+      '#iitc-mf-modal .iitc-mf-box{width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 40px);overflow:auto;background:#161a1f;border:1px solid #666;box-shadow:0 8px 30px rgba(0,0,0,.6)}'
     ].join('\n');
     (document.head || document.documentElement).appendChild(style);
   }
@@ -327,7 +356,7 @@ function wrapper(plugin_info) {
       if (send) send.disabled = true;
       if (copyMax) copyMax.disabled = true;
       if (copyMe) copyMe.disabled = true;
-      var err = SHAPE_ERRORS[res.error] || ('读取绘制区域失败：' + res.error);
+      var err = SHAPE_ERRORS[res.error] ? t(SHAPE_ERRORS[res.error]) : t('err_read', res.error);
       if (showStatus) setStatus(err, 'err');
       return res;
     }
@@ -339,43 +368,98 @@ function wrapper(plugin_info) {
     if (copyMax) copyMax.disabled = false;
     if (copyMe) copyMe.disabled = false;
     if (showStatus) {
-      var msg = shapeLabel(res.shape) + '\n范围内找到 ' + res.portals.length + ' 个 portal';
+      var msg = shapeLabel(res.shape) + '\n' + t('found', res.portals.length);
       if (tooMany) {
-        msg += '\nportal 数量超过 Maxfield 上限 ' + MAX_PORTALS + '，请缩小绘制区域后重试。';
+        msg += '\n' + t('too_many', MAX_PORTALS);
       } else if (!res.portals.length) {
-        msg += '\n请缩小地图、确保当前视野内的 portal 已全部加载后重试。';
+        msg += '\n' + t('no_portals');
       }
       setStatus(msg, canSend ? 'info' : 'err');
     }
     return res;
   }
-  function openDialog() {
-    injectCss();
-    var old = document.getElementById('iitc-mf-modal');
-    if (old) old.parentNode.removeChild(old);
-    var modal = document.createElement('div');
-    modal.id = 'iitc-mf-modal';
-    modal.innerHTML = [
-      '<div class="iitc-mf-box" role="dialog" aria-modal="true" aria-label="Update to Maxfield">',
-      '  <div class="iitc-mf-head"><b>Update to Maxfield</b><button type="button" class="iitc-mf-x" id="iitc-mf-close" aria-label="关闭">×</button></div>',
-      '  <div class="iitc-mf-body">',
-      '    <div class="iitc-mf-status info" id="iitc-mf-status"></div>',
-      '    <div class="iitc-mf-small">读取 Draw tools 最后绘制的 Polygon / Circle，以及当前页面已加载的所有 portal。</div>',
-      '    <label class="iitc-mf-line">Maxfield 列表（可手动复制粘贴）<textarea id="iitc-mf-text" readonly></textarea></label>',
-      '    <details><summary>Maxfield 地址与选项</summary>',
-      '      <label class="iitc-mf-line">Maxfield 地址<input type="text" id="iitc-mf-base" spellcheck="false"></label>',
-      '      <label class="iitc-mf-inline"><input type="checkbox" id="iitc-mf-open"> 上传后打开 Maxfield</label>',
-      '      <div class="iitc-mf-small">如果 Maxfield 页面已经打开，它会在约 2 秒内自动接收并填入 portal。未勾选“上传后打开”时不会新开标签页。</div>',
-      '    </details>',
-      '  </div>',
-      '  <div class="iitc-mf-foot">',
-      '    <button type="button" class="iitc-mf-btn" id="iitc-mf-copy-me">复制 Multi Export 格式</button>',
-      '    <button type="button" class="iitc-mf-btn" id="iitc-mf-copy">复制 Maxfield 列表</button>',
-      '    <button type="button" class="iitc-mf-btn iitc-mf-primary" id="iitc-mf-send">上传到 Maxfield</button>',
-      '  </div>',
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+  function bodyMarkup() {
+    return [
+      '<div class="iitc-mf-body">',
+      '  <div class="iitc-mf-status info" id="iitc-mf-status"></div>',
+      '  <div class="iitc-mf-small">' + esc(t('desc')) + '</div>',
+      '  <label class="iitc-mf-line">' + esc(t('list_label')) + '<textarea id="iitc-mf-text" readonly></textarea></label>',
+      '  <details><summary>' + esc(t('options')) + '</summary>',
+      '    <label class="iitc-mf-line">' + esc(t('base_label')) + '<input type="text" id="iitc-mf-base" spellcheck="false"></label>',
+      '    <label class="iitc-mf-inline"><input type="checkbox" id="iitc-mf-open"> ' + esc(t('open_after')) + '</label>',
+      '    <div class="iitc-mf-small">' + esc(t('open_hint')) + '</div>',
+      '  </details>',
       '</div>'
     ].join('\n');
-    document.body.appendChild(modal);
+  }
+  function buttonsMarkup() {
+    return [
+      '<div class="iitc-mf-foot">',
+      '  <button type="button" class="iitc-mf-btn" id="iitc-mf-copy-me">' + esc(t('copy_me')) + '</button>',
+      '  <button type="button" class="iitc-mf-btn" id="iitc-mf-copy">' + esc(t('copy')) + '</button>',
+      '  <button type="button" class="iitc-mf-btn iitc-mf-primary" id="iitc-mf-send">' + esc(t('send')) + '</button>',
+      '</div>'
+    ].join('\n');
+  }
+  function closeDialog() {
+    if (!P._closeDialog) return;
+    var fn = P._closeDialog;
+    P._closeDialog = null;
+    try { fn(); } catch (err) { /* ignore */ }
+  }
+  function openDialog() {
+    injectCss();
+    closeDialog();
+    var useNative = typeof window.dialog === 'function' && (window.jQuery || window.$);
+    var container = null;
+    if (useNative) {
+      var html = '<div class="iitc-mf-root">' + bodyMarkup() + buttonsMarkup() + '</div>';
+      var $content = null;
+      var nativeClose = function () {
+        try { if ($content) $content.dialog('destroy'); } catch (err) { /* ignore */ }
+        if (P._dialogRef === $content) P._dialogRef = null;
+        if (P._closeDialog === nativeClose) P._closeDialog = null;
+      };
+      $content = window.dialog({
+        title: t('title'),
+        html: html,
+        width: 560,
+        dialogClass: 'iitc-mf-dialog',
+        close: nativeClose
+      });
+      container = ($content && $content[0]) ? $content[0] : document.body;
+      P._dialogRef = $content;
+      P._closeDialog = function () {
+        try { if ($content) $content.dialog('close'); } catch (err) { /* ignore */ }
+      };
+    } else {
+      var old = document.getElementById('iitc-mf-modal');
+      if (old) old.parentNode.removeChild(old);
+      var modal = document.createElement('div');
+      modal.id = 'iitc-mf-modal';
+      modal.innerHTML =
+        '<div class="iitc-mf-box iitc-mf-root" role="dialog" aria-modal="true" aria-label="' + esc(t('title')) + '">' +
+        '<div class="iitc-mf-head"><b>' + esc(t('title')) + '</b>' +
+        '<button type="button" class="iitc-mf-x" id="iitc-mf-close" aria-label="' + esc(t('close')) + '">×</button></div>' +
+        bodyMarkup() + buttonsMarkup() + '</div>';
+      document.body.appendChild(modal);
+      container = modal;
+      var onKey = function (e) { if (e.key === 'Escape') closeFallback(); };
+      var closeFallback = function () {
+        if (modal.parentNode) modal.parentNode.removeChild(modal);
+        document.removeEventListener('keydown', onKey);
+        if (P._closeDialog === closeFallback) P._closeDialog = null;
+      };
+      P._closeDialog = closeFallback;
+      document.addEventListener('keydown', onKey);
+      document.getElementById('iitc-mf-close').addEventListener('click', closeFallback);
+      modal.addEventListener('click', function (e) { if (e.target === modal) closeFallback(); });
+    }
     var baseInput = document.getElementById('iitc-mf-base');
     var openCheck = document.getElementById('iitc-mf-open');
     baseInput.value = baseUrl();
@@ -390,27 +474,24 @@ function wrapper(plugin_info) {
     openCheck.addEventListener('change', function () {
       setStore(STORE_OPEN, openCheck.checked ? '1' : '0');
     });
-    var close = function () {
-      var node = document.getElementById('iitc-mf-modal');
-      if (node) node.parentNode.removeChild(node);
-      document.removeEventListener('keydown', onKey);
-    };
-    var onKey = function (e) { if (e.key === 'Escape') close(); };
-    document.addEventListener('keydown', onKey);
-    document.getElementById('iitc-mf-close').addEventListener('click', close);
-    modal.addEventListener('click', function (e) { if (e.target === modal) close(); });
     document.getElementById('iitc-mf-copy').addEventListener('click', function () {
       var res = refreshDialog(false);
-      if (!res.ok) { setStatus(SHAPE_ERRORS[res.error] || '读取失败', 'err'); return; }
+      if (!res.ok) {
+        setStatus(SHAPE_ERRORS[res.error] ? t(SHAPE_ERRORS[res.error]) : t('err_read', res.error), 'err');
+        return;
+      }
       copyText(maxfieldText(res.portals)).then(function () {
-        setStatus('已复制 Maxfield 列表（' + res.portals.length + ' 个 portal）', 'ok');
+        setStatus(t('copied_max', res.portals.length), 'ok');
       });
     });
     document.getElementById('iitc-mf-copy-me').addEventListener('click', function () {
       var res = refreshDialog(false);
-      if (!res.ok) { setStatus(SHAPE_ERRORS[res.error] || '读取失败', 'err'); return; }
+      if (!res.ok) {
+        setStatus(SHAPE_ERRORS[res.error] ? t(SHAPE_ERRORS[res.error]) : t('err_read', res.error), 'err');
+        return;
+      }
       copyText(multiExportText(res.portals)).then(function () {
-        setStatus('已复制 Multi Export 格式（' + res.portals.length + ' 个 portal）', 'ok');
+        setStatus(t('copied_me', res.portals.length), 'ok');
       });
     });
     document.getElementById('iitc-mf-send').addEventListener('click', function () {
@@ -432,7 +513,7 @@ function wrapper(plugin_info) {
             level: p.level, team: p.team };
         })
       };
-      setStatus('正在上传 ' + res.portals.length + ' 个 portal 到 ' + base + ' …', 'info');
+      setStatus(t('uploading', res.portals.length, base), 'info');
       var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       var timer = controller ? setTimeout(function () { controller.abort(); }, 20000) : null;
       fetch(base + '/api/iitc/import', {
@@ -451,31 +532,28 @@ function wrapper(plugin_info) {
       }).then(function (body) {
         if (timer) clearTimeout(timer);
         var url = base + '/?iitc=' + encodeURIComponent(body.id);
-        var text = '已上传 ' + body.count + ' 个 portal（导入 #' + body.id + '）。';
-        if (body.rejected) text += ' 忽略无效项 ' + body.rejected + ' 个。';
+        var text = t('uploaded', body.count, body.id);
+        if (body.rejected) text += t('rejected_part', body.rejected);
         setStatus(text, 'ok');
         var oldLink = document.getElementById('iitc-mf-open-url');
-        if (oldLink) oldLink.parentNode.removeChild(oldLink);
-        var p = document.createElement('p');
-        p.id = 'iitc-mf-open-url';
-        p.className = 'iitc-mf-small';
+        if (oldLink && oldLink.parentNode) oldLink.parentNode.removeChild(oldLink);
+        var wrap = document.createElement('p');
+        wrap.id = 'iitc-mf-open-url';
+        wrap.className = 'iitc-mf-small';
         var a = document.createElement('a');
         a.className = 'iitc-mf-openlink';
         a.href = url;
         a.target = '_blank';
         a.rel = 'noopener';
-        a.textContent = '打开 Maxfield 查看 → ' + url;
-        p.appendChild(a);
-        var bodyEl = modal.querySelector('.iitc-mf-body');
-        if (bodyEl) bodyEl.appendChild(p);
-        if (openCheck.checked) window.open(url, '_blank', 'noopener');
+        a.textContent = t('open_view', url);
+        wrap.appendChild(a);
+        var bodyEl = (container || document).querySelector('.iitc-mf-body');
+        if (bodyEl) bodyEl.appendChild(wrap);
+        if (openCheck.checked && typeof window.open === 'function') window.open(url, '_blank', 'noopener');
       }).catch(function (err) {
         if (timer) clearTimeout(timer);
-        var reason = err && err.name === 'AbortError' ? '请求超时' : (err && err.message) || String(err);
-        setStatus('上传失败：' + reason + '。\n请检查 Maxfield 是否已启动、地址是否正确。\n' +
-          'https 的 IITC 页面需要可访问的 https 地址或本机地址；地址为 127.0.0.1/localhost 时，' +
-          '请在浏览器弹窗中允许访问本地网络（http 远程地址会被浏览器拦截）。\n' +
-          '也可以点“复制 Maxfield 列表”手动粘贴。', 'err');
+        var reason = err && err.name === 'AbortError' ? t('timeout') : (err && err.message) || String(err);
+        setStatus(t('upload_failed', reason), 'err');
       }).then(function () {
         var btn = document.getElementById('iitc-mf-send');
         if (btn) btn.disabled = false;
@@ -494,8 +572,8 @@ function wrapper(plugin_info) {
     var link = document.createElement('a');
     link.id = 'iitc-mf-update-link';
     link.href = '#';
-    link.textContent = 'Update to Maxfield';
-    link.title = '读取 Draw tools 最后绘制的 Polygon/Circle 内的 portal 并上传到 Ingress Maxfield';
+    link.textContent = t('title');
+    link.title = t('link_title');
     link.addEventListener('click', function (e) {
       e.preventDefault();
       openDialog();

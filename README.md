@@ -157,12 +157,11 @@ link 按 0,1,2,0,1,2… 轮流分给各探员（**不是**把路线切成 N 段�
 
 生成后只做**检测、不修改方案**：
 
-- **link 长度上限（硬性）**：任意两个 portal 之间的 link（包括已有 link、竹笋/完美多重以及
-  普通方案）都不能超过上限；超过上限的候选在构建时直接剪枝/淘汰，最终校验再兜底，
-  整个方案无效。历史上这条规则变过：2022-04 起上限 500 m，2024-01-18 起放宽到 2000 m。
-  UI 默认 2000 m，可选 500 m（旧规则）或 0 关闭限制。
-  非竹笋模式在开始迭代前会做可行性预检：如果 convex hull 边界边超限，或 portal
-  集合在限长内不连通，会立即失败并指出超限的 portal 与距离，不再空等迭代。
+- **Field 下 link 长度上限（硬性）**：只有「发射时起点 portal 已经位于某个 field 内」的
+  link（即 field 下 link）不能超过上限；不在任何 field 下的 link（包括凸包外圈的长 link）
+  不受限制，已有 link 也不做长度校验。超过的候选在构建时直接淘汰，最终校验再兜底，
+  存在违反的方案无效。历史上这条规则变过：2022-04 起上限 500 m，2024-01-18 起放宽到
+  2000 m。UI 默认 2000 m，可选 500 m（旧规则）或 0 关闭限制。
 - **link 交叉**：任意两条 link 是否在内部相交（共享端点不算）。
   生成器会在每个候选方案构建完成后统计交叉；**只要存在一条交叉 link，该方案整体丢弃、
   重新采样**。原因：maxfield 的经典分解只保证“按顶点集合递归铺场”，深层嵌套时跨兄弟场的
@@ -272,7 +271,7 @@ docker run -d -p 8000:8000 -v maxfield-data:/app/data ingress-maxfield
   "num_cpus": 1,                 // 并行进程数（1 = 单进程；填核数可加速）
   "max_route_solutions": 1000,   // 路由搜索解数
   "max_route_runtime": 60,       // 路由搜索时限（秒）
-"under_field_limit": 2000,     // link 长度硬性上限（米，所有 link 生效；0=关闭限制）
+"under_field_limit": 2000,     // Field 下 link 长度上限（米，仅起点在 field 内的 link 生效；0=关闭限制）
   "mode": "maximize",            // maximize / single / dual / triple / bamboo
   "layers": 3,                   // 仅 bamboo：竹笋层数 3–7 或 "max"
   "bamboo_time_limit": 120,      // 仅 bamboo：几何求解时限（秒）；0 = 不设时间上限
@@ -320,8 +319,8 @@ pll=38.031745,-78.478592
 
 - 没有账号/登录；公网部署请自行加反向代理认证。
 - 一个任务在独立子进程里跑，`MAXFIELD_MAX_JOBS` 默认 1，多人并发时排队。
-- link 全局距离上限（默认 2000 m，`under_field_limit=0` 可关闭）是硬性条件：任何 link 超限整方案无效（见 2.6）。
-- link 全局距离上限按 2000 m 建模；没有按 portal 等级（L1~L8 的 link range 差异）建模。
+- Field 下 link 距离上限（默认 2000 m，`under_field_limit=0` 可关闭）是硬性条件：发射时起点在 field 内的 link 超限整方案无效（见 2.6）。
+- Field 下 link 上限按 2000 m 建模；没有按 portal 等级（L1~L8 的 link range 差异）建模。
 - OSM 底图需要外网；前端内置多个免 key 瓦片源（OSM 官方 / OSM 德国 / OpenTopoMap / Esri 街道），
   连续失败会自动切换，全部失败才退回离线网格（不影响 link/field 绘制）。
 - `step_plots=true` 很慢（逐帧画图），且依赖 ImageMagick/gifsicle 才会压 GIF；没有也能跑，只是文件大。
@@ -356,7 +355,7 @@ pip install httpx2   # starlette 1.10 的 TestClient 依赖 httpx2
 | 单顶点多重 | 分裂点从「距三角形一个顶点最近的 3 个内部 portal」中随机选 | 嵌套 field 沿该顶点共享顶点，形成顶点链 |
 | 双顶点多重 | 分裂点从「距对边中点最近的 3 个内部 portal」中随机选 | 子 field 共享一条边，形成边链（双层嵌套） |
 | 三顶点多重 | 分裂点从「距质心最近的 3 个内部 portal」中随机选 | 三层近似同构，嵌套方向居中 |
-| 竹笋（完全多重） | 递归中心点细分（HCF，参考 Konano/Ingress-Field-Design） | 外层三角形内均匀覆盖 N 层 field（N=3–7 或 max）；按 40 出度与硬性 link 长度上限定向，并通过施工顺序让 field 下 link 为 0 |
+| 竹笋（完全多重） | 递归中心点细分（HCF，参考 Konano/Ingress-Field-Design） | 外层三角形内均匀覆盖 N 层 field（N=3–7 或 max）；按 40 出度定向，并通过施工顺序让 field 下 link 为 0 |
 
 > 单/双/三顶点模式取「最近 3 个之一随机」而不是固定取最近的一个：固定选择在高密度
 > Po 群（如 60 个随机点）下会因个别 splitter 收尾冲突触发大量全量重建，实测 dual 模式
@@ -766,6 +765,9 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
 浏览器用户脚本：`server/static/iitc-maxfield.user.js`（页面地址
 `/static/iitc-maxfield.user.js`，支持 Tampermonkey / Violentmonkey，IITC 页面为
 `https://intel.ingress.com/*`）。它给 IITC 右侧工具箱追加 **Update to Maxfield**。
+用户脚本版本 1.1.0：界面文案跟随浏览器语言（简体中文 / 繁體中文 / English / 日本語），
+可用 `localStorage['iitc-maxfield.lang']` 强制指定；在真实 IITC 中通过原生
+`window.dialog` 打开，整体为 IITC 深色 + 金色强调的经典插件风格。
 
 ### 安装与使用
 
@@ -791,6 +793,10 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
   （`radius + 0.5 m` 容差）；只收集当前 `window.portals` 中已加载的 portal。
   portal 名称里的 `;` 换成 `,`、`#` 换成全角 `＃`，避免破坏原生列表格式。
 - keys 取自 IITC 的 `plugin.keys.keys[guid]`；没有 key 时写 0 并省略。
+- 多语言支持：`zh-CN` / `zh-TW` / `en` / `ja` 四套文案随浏览器语言自动选择
+  （`iitc-maxfield.lang` 可覆盖为 `zh-CN`、`zh-TW`、`en` 或 `ja`）。
+- 弹窗样式：IITC 内优先使用 `window.dialog` 原生对话框（标题栏与拖动由 IITC 提供）；
+  无 `window.dialog` 的环境（如本地预览）使用同风格的回退弹窗。
 - 上传走 `POST /api/iitc/import`，后端统一把 `lat/lon` 规范成 7 位小数并生成
   `name; lat,lon; keys=N` 文本存入 `data/iitc_imports.json`（最新 50 条，重启保留）。
   最多 5000 个 portal（与 Maxfield 计算上限一致），非法项会被忽略并计数。

@@ -661,7 +661,9 @@ class PlanBuildTest(unittest.TestCase):
             self.assertFalse(info['violation'])
         self.assertEqual(validation['violations'], [])
 
-    def test_hard_link_limit_rejects_impossible_plan(self):
+    def test_under_field_limit_allows_ordering_without_covered_links(self):
+        # A small limit is still satisfiable: the planner orders links so
+        # none is thrown from a portal already under a field.
         params = {
             'num_agents': 1,
             'num_field_iterations': 5,
@@ -671,12 +673,13 @@ class PlanBuildTest(unittest.TestCase):
             'step_plots': False,
             'under_field_limit': 10,
         }
-        with self.assertRaises(ValueError) as ctx:
-            run(self.text, params)
-        self.assertIn('凸包边界超过 Link 长度上限', str(ctx.exception))
-        self.assertIn('10 m', str(ctx.exception))
+        result = run(self.text, params)
+        stats = result['stats']
+        self.assertGreater(stats['num_fields'], 0)
+        self.assertEqual(stats['under_field_violations'], 0)
+        self.assertEqual(result['validation']['violations'], [])
 
-    def test_hard_link_limit_hull_failure_fails_fast(self):
+    def test_long_outer_hull_link_is_not_rejected_by_under_field_limit(self):
         # A far-away portal makes one convex-hull edge ~3.3 km long.
         text = (
             'A; 25.0330,121.5654\n'
@@ -686,28 +689,24 @@ class PlanBuildTest(unittest.TestCase):
         )
         params = {
             'num_agents': 1,
-            'num_field_iterations': 2000,
+            'num_field_iterations': 100,
             'num_cpus': 1,
             'output_csv': False,
             'images': False,
             'step_plots': False,
             'under_field_limit': 2000,
-            'no_time_limit': True,
         }
-        started = time.time()
-        with self.assertRaises(ValueError) as ctx:
-            run(text, params)
-        elapsed = time.time() - started
-        message = str(ctx.exception)
-        self.assertIn('无法生成方案', message)
-        self.assertIn('凸包边界超过 Link 长度上限', message)
-        self.assertIn('远方', message)
-        self.assertIn('2000 m', message)
-        self.assertLess(elapsed, 3.0)
+        result = run(text, params)
+        stats = result['stats']
+        self.assertGreater(stats['num_links'], 0)
+        self.assertEqual(stats['under_field_violations'], 0)
+        lengths = [link['length'] for link in result['validation']['links']]
+        self.assertGreater(max(lengths), 2000)
 
-    def test_hard_link_limit_disconnected_portals_fails_fast(self):
+    def test_disconnected_portals_still_plan_with_under_field_limit(self):
         # A 20-gon with 5 km radius has hull edges of ~1.56 km (within the
         # 2 km limit), while its centre portal is 5 km from every vertex.
+        # Those 5 km centre links are not under a field, so they are legal.
         import math
         lines = []
         for k in range(20):
@@ -718,24 +717,23 @@ class PlanBuildTest(unittest.TestCase):
         lines.append('中心; 0.0,0.0')
         params = {
             'num_agents': 1,
-            'num_field_iterations': 2000,
+            'num_field_iterations': 30,
             'num_cpus': 1,
             'output_csv': False,
             'images': False,
             'step_plots': False,
             'under_field_limit': 2000,
-            'no_time_limit': True,
         }
-        started = time.time()
-        with self.assertRaises(ValueError) as ctx:
-            run('\n'.join(lines), params)
-        elapsed = time.time() - started
-        message = str(ctx.exception)
-        self.assertIn('不连通', message)
-        self.assertIn('硬性 Link 长度上限', message)
-        self.assertLess(elapsed, 3.0)
+        result = run('\n'.join(lines), params)
+        stats = result['stats']
+        self.assertGreater(stats['num_links'], 0)
+        self.assertEqual(stats['under_field_violations'], 0)
+        lengths = [link['length'] for link in result['validation']['links']]
+        self.assertGreater(max(lengths), 2000)
 
-    def test_existing_link_over_hard_limit_is_rejected(self):
+    def test_existing_link_is_not_checked_against_under_field_limit(self):
+        # Existing links are fixed input: they are not counted as new
+        # under-field links, and their length does not invalidate a plan.
         params = {
             'num_agents': 1,
             'num_field_iterations': 5,
@@ -746,12 +744,15 @@ class PlanBuildTest(unittest.TestCase):
             'under_field_limit': 10,
             'existing_links': [[0, 2]],
         }
-        with self.assertRaises(ValueError) as ctx:
-            run(self.text, params)
-        self.assertIn('existing link', str(ctx.exception).lower())
-        self.assertIn('hard link limit', str(ctx.exception).lower())
+        result = run(self.text, params)
+        stats = result['stats']
+        self.assertEqual(stats['existing_links'], 1)
+        self.assertEqual(stats['under_field_violations'], 0)
+        self.assertEqual(result['validation']['violations'], [])
 
-    def test_bamboo_forced_triangle_over_hard_limit_is_rejected(self):
+    def test_bamboo_long_links_are_allowed_when_not_under_field(self):
+        # Bamboo construction guarantees zero links under a field, so even
+        # a 500 m limit does not reject its long outer links.
         params = {
             'mode': 'bamboo',
             'layers': 3,
@@ -764,9 +765,42 @@ class PlanBuildTest(unittest.TestCase):
             'start_vertices': 'P0, P1, P2',
             'under_field_limit': 500,
         }
-        with self.assertRaises(ValueError) as ctx:
-            run(self._bamboo_text(3), params)
-        self.assertIn('超过硬性上限', str(ctx.exception))
+        result = run(self._bamboo_text(3), params)
+        stats = result['stats']
+        self.assertEqual(stats['num_fields'], 13)
+        self.assertEqual(stats['under_field_links'], 0)
+        self.assertEqual(stats['under_field_violations'], 0)
+        lengths = [link['length'] for link in result['validation']['links']]
+        self.assertGreater(max(lengths), 500)
+
+    def test_validate_flags_long_link_from_portal_under_field(self):
+        import networkx as nx
+        import numpy as np
+        from server.maxfield.validate import (has_under_field_violation,
+                                              validate_plan)
+        g = nx.DiGraph()
+        for i in range(4):
+            g.add_node(i)
+        # Field (0,1,2) completed by link 2->0 (order 2).
+        g.add_edge(0, 1, order=0, fields=[], existing=False)
+        g.add_edge(1, 2, order=1, fields=[], existing=False)
+        g.add_edge(2, 0, order=2, fields=[(0, 1, 2)], existing=False)
+        # Portal 3 is inside the field; link 3->4 is longer than the limit.
+        g.add_edge(3, 4, order=3, fields=[], existing=False)
+        gno = np.array([[0.0, 0.0], [10.0, 0.0], [0.0, 10.0],
+                        [2.0, 2.0], [100.0, 2.0]])
+        dists = np.zeros((5, 5), dtype=int)
+        dists[3, 4] = dists[4, 3] = 98
+        dists[0, 1] = dists[1, 2] = dists[2, 0] = 10
+        bad = has_under_field_violation(g, gno, dists, 50)
+        self.assertEqual(bad, (3, 4, 98))
+        report = validate_plan(g, gno, dists, under_field_limit=50)
+        self.assertEqual(len(report['violations']), 1)
+        self.assertEqual(report['violations'][0]['origin'], 3)
+        # Without the field, the same long link is not a violation.
+        g.remove_edges_from([(2, 0)])
+        g.add_edge(2, 0, order=2, fields=[], existing=False)
+        self.assertIsNone(has_under_field_violation(g, gno, dists, 50))
 
 
     def test_guid_name_lat_lon_without_header(self):

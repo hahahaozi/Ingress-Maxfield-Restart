@@ -81,7 +81,7 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
 
       <fieldset class="params">
         <legend>计算参数</legend>
-        <label class="span2">生成模式<span class="tip" tabindex="0" aria-label="模式说明">!<span class="tip-body">当前定位最大化：经典 Maxfield 随机搜索，AP 优先（默认）。<br><br>设计阶段按理论最大值计算：每个 portal 最多 4 个 SBUL（40 条出站 link），结果会输出每个 portal 所需 SBUL 数量。<br><br>多重模式会引导 field 分裂时的“插入 portal”选择：<br>· 单顶点多重：优先在共享顶点附近插入，形成单顶点嵌套；<br>· 双顶点多重：优先在对面边附近插入，形成共享边的嵌套；<br>· 三顶点多重：优先插在面形心附近，三层嵌套更均衡；<br>· 竹笋：选外层三角形后递归取中心点连三顶点，把子三角形继续细分，使外层三角形内均匀覆盖 N 层 field（N 可选 3–7 重或「最大」，见下方「竹笋 几重」）；默认优先选用面积较小的可行外层三角形，也可在「指定顶点」填 3 个外层顶点锁定外层三角形；每条 link 的起点会自动按每 portal 40 出度上限和硬性 link 长度上限选择，施工顺序保证 field 下 link 数为 0；区域约束不参与。</span></span>
+        <label class="span2">生成模式<span class="tip" tabindex="0" aria-label="模式说明">!<span class="tip-body">当前定位最大化：经典 Maxfield 随机搜索，AP 优先（默认）。<br><br>设计阶段按理论最大值计算：每个 portal 最多 4 个 SBUL（40 条出站 link），结果会输出每个 portal 所需 SBUL 数量。<br><br>多重模式会引导 field 分裂时的“插入 portal”选择：<br>· 单顶点多重：优先在共享顶点附近插入，形成单顶点嵌套；<br>· 双顶点多重：优先在对面边附近插入，形成共享边的嵌套；<br>· 三顶点多重：优先插在面形心附近，三层嵌套更均衡；<br>· 竹笋：选外层三角形后递归取中心点连三顶点，把子三角形继续细分，使外层三角形内均匀覆盖 N 层 field（N 可选 3–7 重或「最大」，见下方「竹笋 几重」）；默认优先选用面积较小的可行外层三角形，也可在「指定顶点」填 3 个外层顶点锁定外层三角形；每条 link 的起点会自动按每 portal 40 出度上限和Field 下 link 长度上限选择，施工顺序保证 field 下 link 数为 0；区域约束不参与。</span></span>
           <select id="mode">
             <option value="maximize">当前定位最大化</option>
             <option value="single">单顶点多重</option>
@@ -90,7 +90,7 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
             <option value="bamboo">竹笋（完全多重）</option>
           </select>
         </label>
-        <label id="layers-wrap" class="span2" hidden>竹笋 几重<span class="tip" tabindex="0" aria-label="竹笋 几重说明">!<span class="tip-body">选择竹笋时生效：竹笋层数（3–7，或「最大」自动取几何可容纳的最高层数）。<br><br>竹笋会递归把每个三角形用中心点拆成三个子三角形；层数 N 表示外层三角形内均匀覆盖 N 层 field。所需 portal 数：3 重 7 个、4 重 16 个、5 重 43 个、6 重 124 个、7 重 367 个（几何不满足时会失败并说明原因）。<br><br>每条 link 的起点会自动按每 portal 40 出度上限和硬性 link 长度上限选择；施工顺序保证 field 下 link 数为 0。7 重求解较慢（可能需要 1–2 分钟，请把竹笋时间预算调大）。</span></span><span class="hint">竹笋层数 3–7 / 最大</span>
+        <label id="layers-wrap" class="span2" hidden>竹笋 几重<span class="tip" tabindex="0" aria-label="竹笋 几重说明">!<span class="tip-body">选择竹笋时生效：竹笋层数（3–7，或「最大」自动取几何可容纳的最高层数）。<br><br>竹笋会递归把每个三角形用中心点拆成三个子三角形；层数 N 表示外层三角形内均匀覆盖 N 层 field。所需 portal 数：3 重 7 个、4 重 16 个、5 重 43 个、6 重 124 个、7 重 367 个（几何不满足时会失败并说明原因）。<br><br>每条 link 的起点会自动按每 portal 40 出度上限和Field 下 link 长度上限选择；施工顺序保证 field 下 link 数为 0。7 重求解较慢（可能需要 1–2 分钟，请把竹笋时间预算调大）。</span></span><span class="hint">竹笋层数 3–7 / 最大</span>
           <select id="layers">
             <option value="3" selected>3 重</option>
             <option value="4">4 重</option>
@@ -128,20 +128,20 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
         <label>路径时限（秒）<span class="tip" tabindex="0" aria-label="参数说明">!<span class="tip-body">路径/排程搜索的时间上限。同时行动排程最多使用其中 8 秒做多起点优化（小方案通常 1–2 秒内收敛）；旧按路线分段使用 OR-Tools 按此上限求解。</span></span>
           <input type="number" id="max_route_runtime" value="60" min="1" max="3600" step="1">
         </label>
-        <label class="span2">Link 长度上限（硬性）
+        <label class="span2">Field 下 Link 上限（硬性）
           <span class="inline-row">
-            <select id="under_field_preset" title="任意两个 portal 之间 link 的长度上限；超出后整个方案无效（0 = 关闭限制）">
+            <select id="under_field_preset" title="位于已有 field 下方的 link 的长度上限；超出即无效并淘汰（0 = 关闭限制）">
               <option value="2000">2 km（2024 年 1 月后的现行规则）</option>
               <option value="500">500 m（2022 年 4 月起的旧规则）</option>
               <option value="0">关闭</option>
               <option value="custom">自定义</option>
             </select>
             <span class="row-inline">
-              <input type="number" id="under_field_limit" value="2000" min="0" max="100000" step="1" title="link 长度硬性上限（米；0 = 关闭限制）">
+              <input type="number" id="under_field_limit" value="2000" min="0" max="100000" step="1" title="Field 下 link 长度上限（米；0 = 关闭限制）">
               <span class="unit">m</span>
             </span>
           </span>
-          <span class="hint">硬性条件：任何 link 超过该长度（含已有 link 与竹笋/完美多重）整个方案无效、直接淘汰；0 = 关闭限制。按你所在版本的游戏规则选择。</span>
+          <span class="hint">硬性条件：只有位于已有 field 下方的 link 受此上限约束，超过即方案无效并淘汰；不在任何 field 下的外圈 link 不受限制。0 = 关闭限制。按你所在版本的游戏规则选择。</span>
         </label>
         <details id="advanced-wrap" class="advanced span2">
           <summary>高级设置<span class="hint">串区与指定顶点（默认收起）</span></summary>
@@ -471,7 +471,7 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
   </div>
 </div>
 
-<script src="/static/i18n.js?v=6"></script>
+<script src="/static/i18n.js?v=7"></script>
 <script src="/static/app.js?v=88"></script>
 </body>
 </html>

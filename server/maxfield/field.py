@@ -26,30 +26,10 @@ January 2020 - A complete re-write of original Ingress Maxfield.
 """
 
 import itertools
-import math
 import numpy as np
 
 # 设计模式按理论最大计算：每个 portal 可装最多 4 个 SBUL，即 40 条出站 link。
 _OUTGOING_LIMIT = 40
-_R_EARTH = 6371000.0
-
-
-def _portal_distance_m(portals_ll, i, j):
-    """Spherical distance in metres between two portals (radians)."""
-    lon1, lat1 = float(portals_ll[i][0]), float(portals_ll[i][1])
-    lon2, lat2 = float(portals_ll[j][0]), float(portals_ll[j][1])
-    dlon = abs(lon1 - lon2)
-    cos_dlon = math.cos(dlon)
-    sin_dlon = math.sin(dlon)
-    cos_lat1 = math.cos(lat1)
-    sin_lat1 = math.sin(lat1)
-    cos_lat2 = math.cos(lat2)
-    sin_lat2 = math.sin(lat2)
-    numer = math.hypot(
-        cos_lat1 * sin_dlon,
-        cos_lat1 * sin_lat2 - sin_lat1 * cos_lat2 * cos_dlon)
-    denom = sin_lat1 * sin_lat2 + cos_lat1 * cos_lat2 * cos_dlon
-    return _R_EARTH * math.atan2(numer, denom)
 
 
 class DeadendError(Exception):
@@ -125,20 +105,6 @@ def add_link(graph, portal1, portal2, reversible=False):
     if (graph.has_edge(portal1, portal2) or
             graph.has_edge(portal2, portal1)):
         return
-    #
-    # Hard maximum link length: reject any link longer than the limit
-    # before mutating the graph, so recursive field builders can
-    # backtrack and the optimizer only keeps valid plans.
-    #
-    gdata = getattr(graph, 'graph', None) or {}
-    limit = gdata.get('_link_limit')
-    ll = gdata.get('_portals_ll')
-    if limit is not None and ll is not None:
-        length = int(round(_portal_distance_m(ll, portal1, portal2)))
-        if length > float(limit) + 1e-6:
-            raise DeadendError(
-                "Link {0}-{1} length {2} m exceeds hard link limit {3:g} m"
-                .format(portal1, portal2, length, float(limit)))
     #
     # A new link must not cross any fixed (existing) link.  Prune such
     # candidates immediately instead of generating a whole plan and
