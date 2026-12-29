@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IITC: Update to Maxfield
 // @namespace    https://github.com/hahahaozi/Ingress-Maxfield-Restart
-// @version      1.2.1
+// @version      1.3.0
 // @description  Collect portals inside the last DrawTools polygon/circle and send them to Ingress Maxfield
 // @author       Ingress Maxfield
 // @match        https://intel.ingress.com/*
@@ -30,6 +30,22 @@ function wrapper(plugin_info) {
   I18N['en'].refresh = 'Refresh area';
   I18N['ja'].lang_label = '表示言語';
   I18N['ja'].refresh = 'エリアを更新';
+  I18N['zh-CN'].refresh_running = '正在按高细节刷新区域 Portal 数据…';
+  I18N['zh-CN'].refresh_timeout = '区域刷新等待超时，已重新读取当前已加载的 portal。';
+  I18N['zh-CN'].refresh_unavailable = '当前 IITC 不支持主动刷新地图数据，请手动移动或缩放地图后重试。';
+  I18N['zh-CN'].refresh_failed = '刷新区域失败：{0}';
+  I18N['zh-TW'].refresh_running = '正在依高細節重新整理區域 Portal 資料…';
+  I18N['zh-TW'].refresh_timeout = '區域重新整理逾時，已重新讀取目前已載入的 portal。';
+  I18N['zh-TW'].refresh_unavailable = '目前 IITC 不支援主動重新整理地圖資料，請手動移動或縮放地圖後重試。';
+  I18N['zh-TW'].refresh_failed = '重新整理區域失敗：{0}';
+  I18N['en'].refresh_running = 'Refreshing area portal data at high detail…';
+  I18N['en'].refresh_timeout = 'Area refresh timed out; re-read the portals currently loaded.';
+  I18N['en'].refresh_unavailable = 'This IITC build cannot refresh map data directly. Move or zoom the map and try again.';
+  I18N['en'].refresh_failed = 'Area refresh failed: {0}';
+  I18N['ja'].refresh_running = 'エリアの Portal データを高精細で更新中…';
+  I18N['ja'].refresh_timeout = 'エリア更新がタイムアウトしました。現在読み込まれている Portal を再取得しました。';
+  I18N['ja'].refresh_unavailable = 'この IITC ではマップデータを直接更新できません。地図を移動またはズームしてから再試行してください。';
+  I18N['ja'].refresh_failed = 'エリア更新に失敗しました：{0}';
   var LANGS = [['zh-CN', '简体中文'], ['zh-TW', '繁體中文'], ['en', 'English'], ['ja', '日本語']];
   function detectLang() {
     var stored = '';
@@ -442,8 +458,124 @@ function wrapper(plugin_info) {
       if (P._dialogOpen) refreshDialog(true);
     }, 80);
   }
+  // "Refresh area" must request fresh portal data, not just re-read window.portals.
+  // Like the classic Show All Portals plugin, temporarily force the map data zoom
+  // to 17 while the request runs, so low map zoom levels still fetch portal detail.
+  function restoreDataZoom() {
+    var saved = P._zoomOverride;
+    if (!saved) return;
+    P._zoomOverride = null;
+    try {
+      if (saved.legacy !== undefined && window.getDataZoomForMapZoom === saved.wrapper) {
+        window.getDataZoomForMapZoom = saved.legacy;
+      }
+    } catch (err) { /* ignore */ }
+    try {
+      var tiles = window.IITC && window.IITC.map && window.IITC.map.tiles;
+      if (saved.tiles !== undefined && tiles && tiles.getDataZoomForMapZoom === saved.wrapper) {
+        tiles.getDataZoomForMapZoom = saved.tiles;
+      }
+    } catch (err) { /* ignore */ }
+  }
+  function forceHighDataZoom() {
+    if (P._zoomOverride) return true;
+    var wrapper = function () { return 17; };
+    var saved = { wrapper: wrapper };
+    try {
+      if (typeof window.getDataZoomForMapZoom === 'function') {
+        var legacy = window.getDataZoomForMapZoom;
+        window.getDataZoomForMapZoom = wrapper;
+        saved.legacy = legacy;
+      }
+    } catch (err) { /* ignore */ }
+    try {
+      var tiles = window.IITC && window.IITC.map && window.IITC.map.tiles;
+      if (tiles && typeof tiles.getDataZoomForMapZoom === 'function') {
+        var original = tiles.getDataZoomForMapZoom;
+        tiles.getDataZoomForMapZoom = wrapper;
+        saved.tiles = original;
+      }
+    } catch (err) { /* ignore */ }
+    if (saved.legacy === undefined && saved.tiles === undefined) return false;
+    P._zoomOverride = saved;
+    return true;
+  }
+  function finishAreaRefresh() {
+    if (P._refreshTimer) {
+      clearTimeout(P._refreshTimer);
+      P._refreshTimer = null;
+    }
+    P._refreshing = false;
+    restoreDataZoom();
+    var btn = document.getElementById('iitc-mf-refresh');
+    if (btn) btn.disabled = false;
+    refreshDialog(true);
+  }
+  function onMapDataRefreshEnd() {
+    if (P._refreshing) {
+      finishAreaRefresh();
+      return;
+    }
+    scheduleDialogRefresh();
+  }
+  var refreshEventBound = false;
+  function bindMapEvents() {
+    if (refreshEventBound) return;
+    try {
+      if (typeof window.addHook === 'function') {
+        window.addHook('mapDataRefreshEnd', onMapDataRefreshEnd);
+        refreshEventBound = true;
+      } else if (window.IITC && window.IITC.hooks && typeof window.IITC.hooks.on === 'function') {
+        window.IITC.hooks.on('mapDataRefreshEnd', onMapDataRefreshEnd);
+        refreshEventBound = true;
+      }
+    } catch (err) { /* ignore */ }
+  }
+  function requestAreaRefresh() {
+    if (P._refreshing) return;
+    bindMapEvents();
+    var target = null;
+    try {
+      if (window.mapDataRequest && typeof window.mapDataRequest.refresh === 'function') {
+        target = window.mapDataRequest;
+      } else if (window.requests && typeof window.requests.refresh === 'function') {
+        target = window.requests;
+      }
+    } catch (err) { target = null; }
+    if (!target) {
+      refreshDialog(true);
+      setStatus(t('refresh_unavailable'), 'err');
+      return;
+    }
+    P._refreshing = true;
+    var btn = document.getElementById('iitc-mf-refresh');
+    if (btn) btn.disabled = true;
+    forceHighDataZoom();
+    setStatus(t('refresh_running'), 'info');
+    P._refreshTimer = setTimeout(function () {
+      P._refreshTimer = null;
+      if (!P._refreshing) return;
+      finishAreaRefresh();
+      if (P.lastCollect && P.lastCollect.ok) {
+        var res = P.lastCollect;
+        setStatus(shapeLabel(res.shape) + '\n' + t('found', res.portals.length) +
+          '\n' + t('refresh_timeout'), 'info');
+      }
+    }, 15000);
+    try {
+      target.refresh();
+    } catch (err) {
+      finishAreaRefresh();
+      if (P.lastCollect && P.lastCollect.ok) {
+        var r = P.lastCollect;
+        setStatus(shapeLabel(r.shape) + '\n' + t('found', r.portals.length) +
+          '\n' + t('refresh_failed', (err && err.message) || String(err)), 'err');
+      }
+    }
+  }
   var drawEvents = { hook: false, iitc: false, map: false, tries: 0 };
   function bindDrawToolsEvents() {
+    bindMapEvents();
     try {
       if (!drawEvents.hook && typeof window.addHook === 'function') {
         window.addHook('pluginDrawTools', scheduleDialogRefresh);
@@ -634,7 +766,7 @@ function wrapper(plugin_info) {
       updateDialogLanguage();
     });
     document.getElementById('iitc-mf-refresh').addEventListener('click', function () {
-      refreshDialog(true);
+      requestAreaRefresh();
     });
     document.getElementById('iitc-mf-copy').addEventListener('click', function () {
       var res = refreshDialog(false);

@@ -767,7 +767,7 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
 浏览器用户脚本：`server/static/iitc-maxfield.user.js`（页面地址
 `/static/iitc-maxfield.user.js`，支持 Tampermonkey / Violentmonkey，IITC 页面为
 `https://intel.ingress.com/*`）。它给 IITC 右侧工具箱追加 **Update to Maxfield**。
-用户脚本版本 1.2.1：界面文案跟随浏览器语言（简体中文 / 繁體中文 / English / 日本語），
+用户脚本版本 1.3.0：界面文案跟随浏览器语言（简体中文 / 繁體中文 / English / 日本語），
 也可在弹窗顶部「界面语言」下拉框手动切换（保存到
 `localStorage['iitc-maxfield.lang']`），切换语言只即时更新界面文案，不重建弹窗，
 已找到的 portal 列表和填写的数据不会丢失；在真实 IITC 中通过原生
@@ -780,13 +780,15 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
 2. 打开/刷新 `https://intel.ingress.com/intel`，启用 IITC 的 **Draw tools**，
    并确保当前视野内的 portal 已经加载完成（本插件读取的是页面已加载的
    `window.portals` 与 `plugin.keys`，不依赖特定第三方插件）。
-3. 用 Draw tools 绘制一个 **Polygon** 或 **Circle**（可画多个，取最后绘制的那个）；
-   必要时缩小地图，先把区域内 portal 全部加载出来。
+3. 用 Draw tools 绘制一个 **Polygon** 或 **Circle**（可画多个，取最后绘制的那个）。
+   地图缩放过小时，IITC 默认只会按较低细节拉取 portal；点弹窗里的「刷新区域」
+   会临时强制按高细节（数据缩放 17）重新请求当前视野，并等待地图数据刷新完成后再收集。
 4. 点右侧工具箱 **Update to Maxfield**：弹窗显示区域类型/半径（或多边形顶点数）与
    找到的 portal 数、可编辑的 Maxfield 列表（原生格式，含 keys）。可点「复制 Maxfield 列表」
    或「复制 Multi Export 格式」手动粘贴，也可直接「上传到 Maxfield」。
-   弹窗打开后再绘制/编辑/删除 Draw tools 图形会自动刷新（读取
-   `pluginDrawTools` 事件与地图的 `draw:created/edited/deleted` 事件），也可手动点「刷新区域」。
+   弹窗打开后再绘制/编辑/删除 Draw tools 图形，或地图数据刷新完成（`mapDataRefreshEnd`），
+   会自动重读当前图形和已加载 portal（读取 `pluginDrawTools` 事件与地图的
+   `draw:created/edited/deleted` 事件）；也可手动点「刷新区域」主动重新请求数据。
 5. 上传前可在弹窗「Maxfield 地址与选项」里修改 Maxfield 地址（默认
    `http://127.0.0.1:8010`，保存在浏览器 `localStorage` 的 `iitc-maxfield.baseUrl`）；
    勾选「上传后打开 Maxfield」会新开 `?iitc=<id>` 页面。
@@ -798,12 +800,15 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
 ### 说明与限制
 
 - 区域判定：Polygon 用外环射线法（边界 0.5 m 容差），Circle 用球面距离
-  （`radius + 0.5 m` 容差）；只收集当前 `window.portals` 中已加载的 portal。
+  （`radius + 0.5 m` 容差）；收集当前 `window.portals` 中已加载的 portal。
   portal 名称里的 `;` 换成 `,`、`#` 换成全角 `＃`，避免破坏原生列表格式。
 - 读取与导出：本插件只调用 IITC Draw Tools 的绘图数据，读取 portal 列表与导出
   Maxfield 列表均为插件内置实现，不依赖 Show All Portals、Multi Export 等其他插件。
-  多个绘制图形中只使用最后绘制的 Polygon / Circle；它只做「按形状筛选当前已加载
-  portal」，不会额外请求或显示地图范围之外的 portal。
+  多个绘制图形中只使用最后绘制的 Polygon / Circle。「刷新区域」会仿照 Show All Portals
+  暂时把 IITC 的 `getDataZoomForMapZoom` 设为 17 并调用 `mapDataRequest.refresh()`
+  （对应当前视野；完成后恢复原设置，15 秒未收到 `mapDataRefreshEnd` 则直接用已加载数据）。
+  它仍只加载**当前地图视野**内的 portal：如果形状超出视野，请缩小/移动地图让区域进入视野后再刷新；
+  不点刷新时不会额外请求或显示视野之外的 portal。
 - 形状读取兼容：优先读 Draw tools 内存中的 `drawnItems`（圆的 `getRadius/getLatLng`、
   多边形的 `getLatLngs`），内存为空时回退扫描 `plugin-draw-tools-layer` 等本地存储
   中含 `draw-tools` 的 key（兼容 MPE 项目和旧版存储格式）。
