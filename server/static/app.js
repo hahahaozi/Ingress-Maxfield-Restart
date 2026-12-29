@@ -111,6 +111,7 @@
     portals: [],
     portalWarnings: [],
     pollTimer: null,
+    iitcLastId: 0,
     eta: { jobId: null, frac: -1, changedAt: 0, stalled: false },
     activeAgent: 0,
     solutions: null,
@@ -2518,6 +2519,7 @@
     wireSettings();
     wireReuseDialogs();
     wireReplaceDialog();
+    wireIitcImport();
     applyTheme(themePref());
     setInterval(() => { if (themePref() === 'auto') applyTheme('auto'); }, 60000);
     restoreForm();
@@ -3481,6 +3483,64 @@
     map.setData(parsed.portals, null);
     if (map.onDrawChange) map.onDrawChange();
     saveForm();
+  }
+
+  async function applyIitcImport(imp) {
+    const text = imp && imp.portals_text ? String(imp.portals_text) : '';
+    if (!text.trim()) throw new Error('empty import');
+    applyPortalText(text);
+    const n = Number(imp.count) || state.portals.length;
+    showNotice(TM('已从 IITC 导入') + ' [' + n + '] ' + TM('个 portal'));
+  }
+
+  async function wireIitcImport() {
+    // Start from the current latest id so an ordinary page load does not
+    // unexpectedly replace the form with an older upload.
+    try {
+      const latest = await api('/api/iitc/import/latest');
+      state.iitcLastId = Number(latest.id) || 0;
+    } catch (err) {
+      state.iitcLastId = 0;
+    }
+    // A userscript may open the page with ?iitc=<id>.
+    try {
+      const params = new URLSearchParams(location.search);
+      const raw = params.get('iitc');
+      if (raw) {
+        const id = parseInt(raw, 10);
+        if (Number.isFinite(id) && id > 0) {
+          const data = await api('/api/iitc/import/' + id);
+          if (data && data.import) {
+            await applyIitcImport(data.import);
+            state.iitcLastId = Math.max(state.iitcLastId, id);
+          }
+        }
+        params.delete('iitc');
+        const qs = params.toString();
+        history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
+      }
+    } catch (err) {
+      showError(TM('IITC 导入加载失败：') + err.message);
+    }
+    const poll = async () => {
+      if (document.hidden) return;
+      try {
+        const data = await api('/api/iitc/import/latest?after=' +
+          encodeURIComponent(state.iitcLastId));
+        if (data && data.import && Number(data.id) > state.iitcLastId) {
+          state.iitcLastId = Number(data.id) || state.iitcLastId;
+          try {
+            await applyIitcImport(data.import);
+          } catch (err) {
+            showError(TM('IITC 导入加载失败：') + err.message);
+          }
+        } else if (data && Number(data.id) < state.iitcLastId) {
+          state.iitcLastId = Number(data.id) || 0;
+        }
+      } catch (err) { /* keep polling after transient errors */ }
+    };
+    setInterval(poll, 2000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
   }
 
   // ------------------------------------------------------------------ history reuse / replace

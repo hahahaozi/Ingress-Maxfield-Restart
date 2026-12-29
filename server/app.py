@@ -12,6 +12,9 @@ GET    /api/health                    liveness probe
 GET    /api/config                    defaults and limits (for the UI)
 GET    /api/version                   server / Maxfield versions
 POST   /api/import                    import a CSV portal list
+POST   /api/iitc/import               upload portals from the IITC userscript
+GET    /api/iitc/import/latest        newest IITC upload (``?after=N``)
+GET    /api/iitc/import/{import_id}   one IITC upload
 POST   /api/plan                      create a plan job
 GET    /api/jobs                      recent jobs
 GET    /api/jobs/{job_id}             job status (``?log=1`` for log)
@@ -35,20 +38,21 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import csvimport, llm
+from .iitc_import import IitcImportError, IitcImportStore
 from .jobs import JobManager, _write_json_atomic
 from .maxfield.maxfield import (PortalParseError, __version__,
                                 parse_portal_text)
 from .planbuild import (_merge_zones, _parse_existing_links,
                         _parse_start_vertices, _parse_zones)
 
-SERVER_VERSION = '1.7.23'
+SERVER_VERSION = '1.7.24'
 
-MAX_PORTALS_TEXT = 200_000
+MAX_PORTALS_TEXT = 1_000_000
 
 DEFAULT_PARAMS = {
     'num_agents': 1,
@@ -356,6 +360,7 @@ def create_app(project_root=None):
     except Exception:
         pass
     manager = JobManager(root)
+    iitc_store = IitcImportStore(manager.data_dir)
     if os.environ.get('MAXFIELD_PREWARM', '1') not in ('0', 'false', 'False'):
         manager.prestart()
     static_dir = root / 'server' / 'static'
@@ -363,6 +368,27 @@ def create_app(project_root=None):
     app = FastAPI(title='Ingress Maxfield', version=SERVER_VERSION)
     app.state.manager = manager
     app.state.project_root = root
+    app.state.iitc_store = iitc_store
+
+    @app.middleware('http')
+    async def iitc_cors(request, call_next):
+        """Allow the IITC userscript (intel.ingress.com) to talk to this API."""
+        if not request.url.path.startswith('/api/iitc/'):
+            return await call_next(request)
+        headers = {
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type',
+            'Access-Control-Max-Age': '86400',
+        }
+        if request.headers.get('access-control-request-private-network') == 'true':
+            headers['Access-Control-Allow-Private-Network'] = 'true'
+        if request.method == 'OPTIONS':
+            return Response(status_code=204, headers=headers)
+        response = await call_next(request)
+        for key, value in headers.items():
+            response.headers[key] = value
+        return response
 
     @app.on_event('shutdown')
     def _shutdown_manager():
@@ -413,6 +439,39 @@ def create_app(project_root=None):
                 raw, filename=file.filename or '', min_portals=min_portals)
         except ValueError as err:
             raise HTTPException(422, str(err))
+
+    @app.post('/api/iitc/import')
+    def iitc_import(payload: dict):
+        """Store a portal upload collected by the IITC userscript."""
+        try:
+            record = iitc_store.add(payload)
+        except IitcImportError as err:
+            raise HTTPException(400, str(err))
+        return {
+            'ok': True,
+            'id': record['id'],
+            'count': record['count'],
+            'rejected': record['rejected'],
+            'created_at': record['created_at'],
+            'portals_text': record['portals_text'],
+        }
+
+    @app.get('/api/iitc/import/latest')
+    def iitc_import_latest(after: Optional[int] = Query(None, ge=0)):
+        """Return the newest upload, or just ``{id}`` when it is not newer."""
+        latest_id, latest = iitc_store.latest_snapshot()
+        if latest is None:
+            return {'id': latest_id, 'import': None}
+        if after is not None and latest_id <= after:
+            return {'id': latest_id}
+        return {'id': latest_id, 'import': latest}
+
+    @app.get('/api/iitc/import/{import_id}')
+    def iitc_import_get(import_id: int):
+        record = iitc_store.get(import_id)
+        if record is None:
+            raise HTTPException(404, 'IITC 导入不存在')
+        return {'id': record['id'], 'import': record}
 
     @app.post('/api/assistant')
     def assistant(body: dict):

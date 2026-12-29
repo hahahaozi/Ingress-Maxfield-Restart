@@ -256,6 +256,9 @@ docker run -d -p 8000:8000 -v maxfield-data:/app/data ingress-maxfield
 | POST | `/api/assistant/config` | 保存大模型配置（右上角 ⚙ 设置使用）：`{base_url, api_key, model, timeout}` |
 | DELETE | `/api/assistant/config` | 清除已保存的大模型配置（环境变量仍生效） |
 | POST | `/api/report-error` | 设置 → 汇报错误：保存当前 Po 列表、计算参数、错误信息、任务日志/结果等到 `data/reports/<report_id>.json`，返回 `{ok, report_id, file, bytes}` |
+| POST | `/api/iitc/import` | IITC 插件上传：`{"portals": [{name, lat, lon, keys, guid}], "shape": {...}}` → `{ok, id, count, rejected, created_at, portals_text}`；只接受 `/api/iitc/*` 的跨域请求（`Access-Control-Allow-Origin: *`） |
+| GET | `/api/iitc/import/latest?after=N` | 最新一次 IITC 上传；传 `after` 且没有更新时只返回 `{id}`（供 Maxfield 页面轮询，自动回填 portal 列表） |
+| GET | `/api/iitc/import/{id}` | 按编号读取单次 IITC 上传（`?iitc=<id>` 打开页面时使用） |
 
 
 请求参数（`params`，全部可选）：
@@ -315,7 +318,7 @@ pll=38.031745,-78.478592
 
 - 没有账号/登录；公网部署请自行加反向代理认证。
 - 一个任务在独立子进程里跑，`MAXFIELD_MAX_JOBS` 默认 1，多人并发时排队。
-- 面内超长 link 只告警不改道（见 2.6）。
+- link 全局距离上限（默认 2000 m，`under_field_limit=0` 可关闭）是硬性条件：任何 link 超限整方案无效（见 2.6）。
 - link 全局距离上限按 2000 m 建模；没有按 portal 等级（L1~L8 的 link range 差异）建模。
 - OSM 底图需要外网；前端内置多个免 key 瓦片源（OSM 官方 / OSM 德国 / OpenTopoMap / Esri 街道），
   连续失败会自动切换，全部失败才退回离线网格（不影响 link/field 绘制）。
@@ -755,3 +758,42 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
 - CSV 导入新增日文表头别名（`ポータル名`、`緯度`、`経度`、`キー` 等）与日文编码
   自动识别：UTF-8 / CP932(Shift_JIS) / EUC-JP / GBK / GB18030；纯汉字 Shift_JIS
   通过表头词和常用汉字打分避免被同字节的 GBK 抢占。
+
+## 28. IITC 插件：Update to Maxfield（v1.7.24）
+
+浏览器用户脚本：`server/static/iitc-maxfield.user.js`（页面地址
+`/static/iitc-maxfield.user.js`，支持 Tampermonkey / Violentmonkey，IITC 页面为
+`https://intel.ingress.com/*`）。它给 IITC 右侧工具箱追加 **Update to Maxfield**。
+
+### 安装与使用
+
+1. 在管理器中新建用户脚本，把 `iitc-maxfield.user.js` 全文粘贴进去并保存；或让管理器
+   直接安装 `http(s)://<你的 Maxfield 地址>/static/iitc-maxfield.user.js`。
+2. 打开/刷新 `https://intel.ingress.com/intel`，启用 IITC 的 **Draw tools**，
+   并确保当前视野内的 portal 已经加载完成（本插件读取的是页面已加载的
+   `window.portals` 与 `plugin.keys`，不依赖特定第三方插件）。
+3. 用 Draw tools 绘制一个 **Polygon** 或 **Circle**（可画多个，取最后绘制的那个）；
+   必要时缩小地图，先把区域内 portal 全部加载出来。
+4. 点右侧工具箱 **Update to Maxfield**：弹窗显示区域类型/半径（或多边形顶点数）与
+   找到的 portal 数、可编辑的 Maxfield 列表（原生格式，含 keys）。可点「复制 Maxfield 列表」
+   或「复制 Multi Export 格式」手动粘贴，也可直接「上传到 Maxfield」。
+5. 上传前可在弹窗「Maxfield 地址与选项」里修改 Maxfield 地址（默认
+   `http://127.0.0.1:8010`，保存在浏览器 `localStorage` 的 `iitc-maxfield.baseUrl`）；
+   勾选「上传后打开 Maxfield」会新开 `?iitc=<id>` 页面。
+6. 已打开的 Maxfield 页面每 2 秒轮询一次 `/api/iitc/import/latest`，有新上传会**自动把
+   portal 列表填入左侧表单**（不会启动计算，仍需选参数后点「开始计算」）。
+
+### 说明与限制
+
+- 区域判定：Polygon 用外环射线法（边界 0.5 m 容差），Circle 用球面距离
+  （`radius + 0.5 m` 容差）；只收集当前 `window.portals` 中已加载的 portal。
+  portal 名称里的 `;` 换成 `,`、`#` 换成全角 `＃`，避免破坏原生列表格式。
+- keys 取自 IITC 的 `plugin.keys.keys[guid]`；没有 key 时写 0 并省略。
+- 上传走 `POST /api/iitc/import`，后端统一把 `lat/lon` 规范成 7 位小数并生成
+  `name; lat,lon; keys=N` 文本存入 `data/iitc_imports.json`（最新 50 条，重启保留）。
+  最多 5000 个 portal（与 Maxfield 计算上限一致），非法项会被忽略并计数。
+- **部署注意**：IITC 是 HTTPS 页面。把 Maxfield 部署到公网时请用 HTTPS（同一反代
+  同时对外提供页面与 API），否则浏览器会拦截 `https → http` 的混合内容；
+  若 Maxfield 地址填 `127.0.0.1/localhost`，新版 Chrome 会要求用户在弹窗中允许
+  「访问本地网络」，拒绝后会上传失败（可直接改用复制粘贴）。API 无鉴权且
+  `/api/iitc/*` 带 `Access-Control-Allow-Origin: *`，公网部署请自行为整个站点加访问控制。
