@@ -2564,8 +2564,7 @@
         }
       } catch (err) { /* stale id: fall through to latest */ }
     }
-    // 没有可恢复的任务时，自动打开最近一次成功的结果，
-    // 这样「概况 → 调试」随时能看到上次的后端输出。
+    // 没有可恢复的任务时，自动打开最近一次成功的结果。
     if (!restored) await loadLatest();
   }
 
@@ -4104,7 +4103,7 @@
   // ------------------------------------------------------------------ jobs
   function resetTaskView(portals) {
     // 开始新任务时清掉上一个任务的内容，恢复初始视图：
-    // 地图只留 portal，任务清单/钥匙/输出文件/JSON/调试 显示占位。
+    // 地图只留 portal，任务清单/钥匙/输出文件/JSON 显示占位。
     state.result = null;
     state.solutions = null;
     state.solutionIndex = 0;
@@ -4122,7 +4121,6 @@
     $('#tab-keys').innerHTML = placeholder('钥匙与准备将在计算完成后生成。');
     $('#tab-files').innerHTML = placeholder('暂无输出文件。');
     $('#tab-json').innerHTML = placeholder('结果 JSON 将在计算完成后生成。');
-    $('#tab-debug').innerHTML = '';
     updateEmptyHint();
   }
 
@@ -4239,7 +4237,6 @@
     if (job.state === 'running' || job.state === 'queued') {
       $('#run-btn').textContent = '计算中…';
       renderRunningStats(job);
-      renderDebug(job);
     }
   }
 
@@ -4365,7 +4362,6 @@
       $('#log-wrap').hidden = false;
       $('#job-log').textContent = job.log.join('\n');
     }
-    renderDebug(job);
     refreshHistory();
   }
 
@@ -4379,7 +4375,7 @@
     const reason = (job && job.error) ? String(job.error) : '';
     const cards = [
       { k: '状态', v: title, cls, d: '未生成可用的计算结果' },
-      { k: '任务', v: jobId || '—', d: '失败日志可在「调试」页查看' },
+      { k: '任务', v: jobId || '—' },
     ];
     const reasonHtml = reason
       ? `<div class="stat ${cls === 'bad' ? 'bad' : 'warn'}" style="grid-column:1/-1">
@@ -4430,7 +4426,6 @@
     updateEmptyHint();
     renderSolutionBar();
     renderStats(result);
-    renderDebug(state.job);
     state.activeAgent = 0;
     renderRoute(result);
     renderKeys(result);
@@ -4476,7 +4471,6 @@
     map.setData(portals, result, true);
     renderSolutionBar();
     renderStats(result);
-    renderDebug(state.job);
     state.activeAgent = 0;
     renderRoute(result);
     renderKeys(result);
@@ -4874,7 +4868,6 @@
     updateEmptyHint();
     renderSolutionBar();
     renderStats(result);
-    renderDebug(null);
     renderRoute(result);
     renderKeys(result);
     renderJson(result);
@@ -4885,28 +4878,6 @@
     setRunning(false);
     hideError();
     showNotice('已导入 JSON：仅在本页展示，未写入服务器。');
-  }
-
-  // ------------------------------------------------------------------ render: debug
-  function renderDebug(job) {
-    const pane = $('#tab-debug');
-    if (!pane) return;
-    const logLines = (job && Array.isArray(job.log)) ? job.log : [];
-    const running = job && (job.state === 'running' || job.state === 'queued');
-    if (running) {
-      pane.innerHTML = `<h3 class="block">后端输出</h3>
-        <p class="muted small">计算中，标准输出 / 错误会实时打印在这里（${logLines.length} 行）。</p>
-        <pre class="debug-log">${esc(logLines.join('\n') || '（等待后端输出…）')}</pre>`;
-      return;
-    }
-    if (!logLines.length) {
-      const err = (job && job.state === 'failed' && job.error)
-        ? '任务失败：' + job.error : '本次任务没有额外的后端输出。';
-      pane.innerHTML = `<p class="muted pad">${esc(err)}</p>`;
-      return;
-    }
-    pane.innerHTML = `<h3 class="block">后端输出（stdout / stderr · 共 ${logLines.length} 行）</h3>
-      <pre class="debug-log">${esc(logLines.join('\n'))}</pre>`;
   }
 
   // ------------------------------------------------------------------ history
@@ -5045,7 +5016,6 @@
         }
         state.job = job;
         state.jobId = job.id;
-        renderDebug(job);
       }
     } catch (err) {
       showError('加载任务失败：' + err.message);

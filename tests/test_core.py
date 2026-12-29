@@ -671,10 +671,69 @@ class PlanBuildTest(unittest.TestCase):
             'step_plots': False,
             'under_field_limit': 10,
         }
-        with self.assertRaises(RuntimeError) as ctx:
+        with self.assertRaises(ValueError) as ctx:
             run(self.text, params)
-        self.assertIn('Hard link length limit is 10 m',
-                      str(ctx.exception))
+        self.assertIn('凸包边界超过 Link 长度上限', str(ctx.exception))
+        self.assertIn('10 m', str(ctx.exception))
+
+    def test_hard_link_limit_hull_failure_fails_fast(self):
+        # A far-away portal makes one convex-hull edge ~3.3 km long.
+        text = (
+            'A; 25.0330,121.5654\n'
+            'B; 25.0340,121.5664\n'
+            'C; 25.0320,121.5660\n'
+            '远方; 25.0630,121.5654\n'
+        )
+        params = {
+            'num_agents': 1,
+            'num_field_iterations': 2000,
+            'num_cpus': 1,
+            'output_csv': False,
+            'images': False,
+            'step_plots': False,
+            'under_field_limit': 2000,
+            'no_time_limit': True,
+        }
+        started = time.time()
+        with self.assertRaises(ValueError) as ctx:
+            run(text, params)
+        elapsed = time.time() - started
+        message = str(ctx.exception)
+        self.assertIn('无法生成方案', message)
+        self.assertIn('凸包边界超过 Link 长度上限', message)
+        self.assertIn('远方', message)
+        self.assertIn('2000 m', message)
+        self.assertLess(elapsed, 3.0)
+
+    def test_hard_link_limit_disconnected_portals_fails_fast(self):
+        # A 20-gon with 5 km radius has hull edges of ~1.56 km (within the
+        # 2 km limit), while its centre portal is 5 km from every vertex.
+        import math
+        lines = []
+        for k in range(20):
+            angle = 2.0 * math.pi * k / 20.0
+            lat = 0.045 * math.cos(angle)
+            lon = 0.045 * math.sin(angle)
+            lines.append('R{0}; {1:.7f},{2:.7f}'.format(k, lat, lon))
+        lines.append('中心; 0.0,0.0')
+        params = {
+            'num_agents': 1,
+            'num_field_iterations': 2000,
+            'num_cpus': 1,
+            'output_csv': False,
+            'images': False,
+            'step_plots': False,
+            'under_field_limit': 2000,
+            'no_time_limit': True,
+        }
+        started = time.time()
+        with self.assertRaises(ValueError) as ctx:
+            run('\n'.join(lines), params)
+        elapsed = time.time() - started
+        message = str(ctx.exception)
+        self.assertIn('不连通', message)
+        self.assertIn('硬性 Link 长度上限', message)
+        self.assertLess(elapsed, 3.0)
 
     def test_existing_link_over_hard_limit_is_rejected(self):
         params = {
@@ -819,6 +878,20 @@ class StaticEncodingTest(unittest.TestCase):
                 if marker in text:
                     bad.append(f'{name}: {marker}')
         self.assertEqual(bad, [])
+
+    def test_debug_tab_removed(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent / 'server' / 'static'
+        html = (root / 'index.html').read_text(encoding='utf-8')
+        js = (root / 'app.js').read_text(encoding='utf-8')
+        css = (root / 'style.css').read_text(encoding='utf-8')
+        self.assertNotIn('data-tab="debug"', html)
+        self.assertNotIn('id="tab-debug"', html)
+        self.assertNotIn('tab-debug', js)
+        self.assertNotIn('renderDebug', js)
+        self.assertNotIn('debug-log', css)
+        self.assertNotIn('「调试」', js)
 
 
 class _IsolatedDataDir(unittest.TestCase):
