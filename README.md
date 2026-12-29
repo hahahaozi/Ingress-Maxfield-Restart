@@ -767,7 +767,7 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
 浏览器用户脚本：`server/static/iitc-maxfield.user.js`（页面地址
 `/static/iitc-maxfield.user.js`，支持 Tampermonkey / Violentmonkey，IITC 页面为
 `https://intel.ingress.com/*`）。它给 IITC 右侧工具箱追加 **Update to Maxfield**。
-用户脚本版本 1.3.0：界面文案跟随浏览器语言（简体中文 / 繁體中文 / English / 日本語），
+用户脚本版本 1.3.1：界面文案跟随浏览器语言（简体中文 / 繁體中文 / English / 日本語），
 也可在弹窗顶部「界面语言」下拉框手动切换（保存到
 `localStorage['iitc-maxfield.lang']`），切换语言只即时更新界面文案，不重建弹窗，
 已找到的 portal 列表和填写的数据不会丢失；在真实 IITC 中通过原生

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IITC: Update to Maxfield
 // @namespace    https://github.com/hahahaozi/Ingress-Maxfield-Restart
-// @version      1.3.0
+// @version      1.3.1
 // @description  Collect portals inside the last DrawTools polygon/circle and send them to Ingress Maxfield
 // @author       Ingress Maxfield
 // @match        https://intel.ingress.com/*
@@ -691,7 +691,6 @@ function wrapper(plugin_info) {
       var html = '<div class="iitc-mf-root">' + bodyMarkup() + buttonsMarkup() + '</div>';
       var $content = null;
       var nativeClose = function () {
-        try { if ($content) $content.dialog('destroy'); } catch (err) { /* ignore */ }
         if (P._dialogRef === $content) {
           P._dialogRef = null;
           P._dialogOpen = false;
@@ -699,16 +698,22 @@ function wrapper(plugin_info) {
         if (P._closeDialog === nativeClose) P._closeDialog = null;
       };
       $content = window.dialog({
+        id: 'iitc-mf-dialog',
         title: t('title'),
         html: html,
         width: 560,
         dialogClass: 'iitc-mf-dialog',
-        close: nativeClose
+        // IITC's window.dialog owns the jQuery UI close handler and removes the
+        // dialog DOM. Overriding `close` here would leave the old DOM (and its
+        // duplicate element IDs) behind, so re-opening would bind to stale nodes.
+        closeCallback: nativeClose
       });
       container = ($content && $content[0]) ? $content[0] : document.body;
       P._dialogRef = $content;
       P._closeDialog = function () {
-        try { if ($content) $content.dialog('close'); } catch (err) { /* ignore */ }
+        try { if ($content) $content.dialog('close'); } catch (err) {
+          try { if ($content) $content.closest('.ui-dialog').remove(); } catch (err2) { /* ignore */ }
+        }
       };
     } else {
       var old = document.getElementById('iitc-mf-modal');
