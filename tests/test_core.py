@@ -1571,6 +1571,45 @@ class MultiSolutionTest(unittest.TestCase):
         self.assertEqual(out[0]['stats']['build_time_s'], 12.0)
         self.assertEqual(out[1]['stats']['build_time_s'], 20.0)
 
+    def test_dedupe_keeps_same_portal_set_with_different_structure(self):
+        from server.planbuild import _dedupe_solutions, _solution_plan_signature
+        def sol(links, fields, t):
+            return {
+                'links': [{'o': o, 'd': d} for o, d in links],
+                'fields': [{'vertices': list(v)} for v in fields],
+                'existing_links': [],
+                'stats': {'build_time_s': t, 'ap': 1},
+            }
+        a = sol([(0, 1), (1, 2)], [(0, 1, 2)], 30.0)
+        b = sol([(0, 1), (0, 2)], [(0, 1, 2)], 25.0)
+        b_dup = sol([(0, 2), (0, 1)], [(2, 1, 0)], 12.0)
+        self.assertNotEqual(_solution_plan_signature(a),
+                            _solution_plan_signature(b))
+        self.assertEqual(_solution_plan_signature(b),
+                         _solution_plan_signature(b_dup))
+        out = _dedupe_solutions([a, b, b_dup])
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out[0]['stats']['build_time_s'], 12.0)
+        self.assertEqual(out[1]['stats']['build_time_s'], 30.0)
+
+    def test_run_multi_returns_requested_count_when_all_portals_used(self):
+        from server.planbuild import (
+            run_multi, _solution_plan_signature, _solution_portal_set,
+        )
+        with open(EXAMPLE, encoding='utf-8') as fh:
+            portals = fh.read()
+        result = run_multi(portals, {
+            'mode': 'single', 'num_field_iterations': 30,
+            'num_cpus': 1, 'num_solutions': 2, 'num_agents': 1,
+        })
+        solutions = result['solutions']
+        self.assertEqual(len(solutions), 2)
+        self.assertEqual(result['solution_count'], 2)
+        sets = [_solution_portal_set(s) for s in solutions]
+        self.assertEqual(len(sets[0]), len(sets[1]))
+        self.assertNotEqual(_solution_plan_signature(solutions[0]),
+                            _solution_plan_signature(solutions[1]))
+
     def test_api_rejects_bad_num_solutions(self):
         from fastapi.testclient import TestClient
         from server.app import create_app

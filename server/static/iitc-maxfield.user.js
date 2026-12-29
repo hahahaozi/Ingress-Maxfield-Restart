@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IITC: Update to Maxfield
 // @namespace    https://github.com/hahahaozi/Ingress-Maxfield-Restart
-// @version      1.2.0
+// @version      1.2.1
 // @description  Collect portals inside the last DrawTools polygon/circle and send them to Ingress Maxfield
 // @author       Ingress Maxfield
 // @match        https://intel.ingress.com/*
@@ -403,8 +403,7 @@ function wrapper(plugin_info) {
       if (send) send.disabled = true;
       if (copyMax) copyMax.disabled = true;
       if (copyMe) copyMe.disabled = true;
-      var err = SHAPE_ERRORS[res.error] ? t(SHAPE_ERRORS[res.error]) : t('err_read', res.error);
-      if (showStatus) setStatus(err, 'err');
+      if (showStatus) renderCollectStatus(res);
       return res;
     }
     var text = maxfieldText(res.portals);
@@ -414,16 +413,25 @@ function wrapper(plugin_info) {
     if (send) send.disabled = !canSend;
     if (copyMax) copyMax.disabled = false;
     if (copyMe) copyMe.disabled = false;
-    if (showStatus) {
-      var msg = shapeLabel(res.shape) + '\n' + t('found', res.portals.length);
-      if (tooMany) {
-        msg += '\n' + t('too_many', MAX_PORTALS);
-      } else if (!res.portals.length) {
-        msg += '\n' + t('no_portals');
-      }
-      setStatus(msg, canSend ? 'info' : 'err');
-    }
+    if (showStatus) renderCollectStatus(res);
     return res;
+  }
+  function renderCollectStatus(res) {
+    if (!res) return;
+    if (!res.ok) {
+      var err = SHAPE_ERRORS[res.error] ? t(SHAPE_ERRORS[res.error]) : t('err_read', res.error);
+      setStatus(err, 'err');
+      return;
+    }
+    var tooMany = res.portals.length > MAX_PORTALS;
+    var canSend = res.portals.length > 0 && !tooMany;
+    var msg = shapeLabel(res.shape) + '\n' + t('found', res.portals.length);
+    if (tooMany) {
+      msg += '\n' + t('too_many', MAX_PORTALS);
+    } else if (!res.portals.length) {
+      msg += '\n' + t('no_portals');
+    }
+    setStatus(msg, canSend ? 'info' : 'err');
   }
   var refreshTimer = null;
   function scheduleDialogRefresh() {
@@ -473,6 +481,37 @@ function wrapper(plugin_info) {
     link.textContent = t('title');
     link.title = t('link_title');
   }
+  function updateDialogLanguage() {
+    var root = (P._dialogRef && P._dialogRef[0]) ? P._dialogRef[0] : null;
+    var scopes = [root, document];
+    for (var s = 0; s < scopes.length; s++) {
+      var scope = scopes[s];
+      if (!scope || !scope.querySelectorAll) continue;
+      var nodes = scope.querySelectorAll('[data-i18n]');
+      for (var i = 0; i < nodes.length; i++) {
+        var key = nodes[i].getAttribute('data-i18n');
+        if (key && Object.prototype.hasOwnProperty.call(I18N[LANG], key)) {
+          nodes[i].textContent = t(key);
+        }
+      }
+    }
+    syncToolboxLink();
+    var titleEl = document.getElementById('iitc-mf-title');
+    if (titleEl) titleEl.textContent = t('title');
+    var modal = document.getElementById('iitc-mf-modal');
+    if (modal) modal.setAttribute('aria-label', t('title'));
+    var closeEl = document.getElementById('iitc-mf-close');
+    if (closeEl) closeEl.setAttribute('aria-label', t('close'));
+    try {
+      if (P._dialogRef && typeof P._dialogRef.dialog === 'function' &&
+          P._dialogRef[0] && P._dialogRef[0].nodeType === 1) {
+        P._dialogRef.dialog('option', 'title', t('title'));
+      }
+    } catch (err) { /* ignore */ }
+    var openLink = document.querySelector('#iitc-mf-open-url a');
+    if (openLink) openLink.textContent = t('open_view', openLink.getAttribute('href') || '');
+    if (P.lastCollect) renderCollectStatus(P.lastCollect);
+  }
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
@@ -482,16 +521,16 @@ function wrapper(plugin_info) {
     return [
       '<div class="iitc-mf-body">',
       '  <div class="iitc-mf-bar">',
-      '    <label>' + esc(t('lang_label')) + ' <select id="iitc-mf-lang">' + langOptionsMarkup() + '</select></label>',
-      '    <button type="button" class="iitc-mf-btn" id="iitc-mf-refresh">' + esc(t('refresh')) + '</button>',
+      '    <label><span data-i18n="lang_label">' + esc(t('lang_label')) + '</span> <select id="iitc-mf-lang">' + langOptionsMarkup() + '</select></label>',
+      '    <button type="button" class="iitc-mf-btn" id="iitc-mf-refresh"><span data-i18n="refresh">' + esc(t('refresh')) + '</span></button>',
       '  </div>',
       '  <div class="iitc-mf-status info" id="iitc-mf-status"></div>',
-      '  <div class="iitc-mf-small">' + esc(t('desc')) + '</div>',
-      '  <label class="iitc-mf-line">' + esc(t('list_label')) + '<textarea id="iitc-mf-text" readonly></textarea></label>',
-      '  <details><summary>' + esc(t('options')) + '</summary>',
-      '    <label class="iitc-mf-line">' + esc(t('base_label')) + '<input type="text" id="iitc-mf-base" spellcheck="false"></label>',
-      '    <label class="iitc-mf-inline"><input type="checkbox" id="iitc-mf-open"> ' + esc(t('open_after')) + '</label>',
-      '    <div class="iitc-mf-small">' + esc(t('open_hint')) + '</div>',
+      '  <div class="iitc-mf-small" data-i18n="desc">' + esc(t('desc')) + '</div>',
+      '  <label class="iitc-mf-line"><span data-i18n="list_label">' + esc(t('list_label')) + '</span><textarea id="iitc-mf-text" readonly></textarea></label>',
+      '  <details><summary data-i18n="options">' + esc(t('options')) + '</summary>',
+      '    <label class="iitc-mf-line"><span data-i18n="base_label">' + esc(t('base_label')) + '</span><input type="text" id="iitc-mf-base" spellcheck="false"></label>',
+      '    <label class="iitc-mf-inline"><input type="checkbox" id="iitc-mf-open"> <span data-i18n="open_after">' + esc(t('open_after')) + '</span></label>',
+      '    <div class="iitc-mf-small" data-i18n="open_hint">' + esc(t('open_hint')) + '</div>',
       '  </details>',
       '</div>'
     ].join('\n');
@@ -499,9 +538,9 @@ function wrapper(plugin_info) {
   function buttonsMarkup() {
     return [
       '<div class="iitc-mf-foot">',
-      '  <button type="button" class="iitc-mf-btn" id="iitc-mf-copy-me">' + esc(t('copy_me')) + '</button>',
-      '  <button type="button" class="iitc-mf-btn" id="iitc-mf-copy">' + esc(t('copy')) + '</button>',
-      '  <button type="button" class="iitc-mf-btn iitc-mf-primary" id="iitc-mf-send">' + esc(t('send')) + '</button>',
+      '  <button type="button" class="iitc-mf-btn" id="iitc-mf-copy-me"><span data-i18n="copy_me">' + esc(t('copy_me')) + '</span></button>',
+      '  <button type="button" class="iitc-mf-btn" id="iitc-mf-copy"><span data-i18n="copy">' + esc(t('copy')) + '</span></button>',
+      '  <button type="button" class="iitc-mf-btn iitc-mf-primary" id="iitc-mf-send"><span data-i18n="send">' + esc(t('send')) + '</span></button>',
       '</div>'
     ].join('\n');
   }
@@ -546,7 +585,7 @@ function wrapper(plugin_info) {
       modal.id = 'iitc-mf-modal';
       modal.innerHTML =
         '<div class="iitc-mf-box iitc-mf-root" role="dialog" aria-modal="true" aria-label="' + esc(t('title')) + '">' +
-        '<div class="iitc-mf-head"><b>' + esc(t('title')) + '</b>' +
+        '<div class="iitc-mf-head"><b id="iitc-mf-title">' + esc(t('title')) + '</b>' +
         '<button type="button" class="iitc-mf-x" id="iitc-mf-close" aria-label="' + esc(t('close')) + '">×</button></div>' +
         bodyMarkup() + buttonsMarkup() + '</div>';
       document.body.appendChild(modal);
@@ -592,8 +631,7 @@ function wrapper(plugin_info) {
       if (!I18N[next]) next = 'zh-CN';
       LANG = next;
       setStore(STORE_LANG, LANG);
-      syncToolboxLink();
-      openDialog();
+      updateDialogLanguage();
     });
     document.getElementById('iitc-mf-refresh').addEventListener('click', function () {
       refreshDialog(true);

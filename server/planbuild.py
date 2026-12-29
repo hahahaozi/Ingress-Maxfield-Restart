@@ -2101,15 +2101,41 @@ def _solution_time_key(result):
     return (build_time, total_walk, total_wait, neg_ap)
 
 
+def _solution_plan_signature(result):
+    """Structural signature: portal set + undirected links + field vertex sets.
+
+    Two plans with the same used portals but a different link/field layout are
+    distinct solutions; plans that only differ in agent order/route for the
+    same geometry are still treated as duplicates.
+    """
+    links = set()
+    for link in list(result.get('links') or ()) + list(result.get('existing_links') or ()):
+        try:
+            o, d = int(link['o']), int(link['d'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        links.add((o, d) if o <= d else (d, o))
+    fields = set()
+    for fld in result.get('fields') or ():
+        try:
+            verts = tuple(sorted(int(v) for v in (fld.get('vertices') or ())))
+        except (TypeError, ValueError):
+            continue
+        if verts:
+            fields.add(verts)
+    return (_solution_portal_set(result), tuple(sorted(links)),
+            tuple(sorted(fields)))
+
+
 def _dedupe_solutions(candidates):
-    """Group by used-portal set; keep the shortest-time plan per set."""
+    """Group by plan structure; keep the shortest-time plan per structure."""
     best = {}
     for result in candidates:
-        portal_set = _solution_portal_set(result)
-        old = best.get(portal_set)
+        signature = _solution_plan_signature(result)
+        old = best.get(signature)
         if old is None or \
                 _solution_time_key(result) < _solution_time_key(old):
-            best[portal_set] = result
+            best[signature] = result
     out = list(best.values())
     out.sort(key=_solution_time_key)
     return out
@@ -2117,14 +2143,16 @@ def _dedupe_solutions(candidates):
 
 def run_multi(portals_text, params, progress=None, outdir=None,
               started_at=None, pool=None):
-    """Run up to ``num_solutions`` plans using different portal sets.
+    """Run up to ``num_solutions`` structurally distinct plans.
 
-    Solutions are grouped by the set of portals they actually use.  When
-    several candidates share the same portal set, only the plan with the
-    shortest construction time (``stats.build_time_s``) is kept.  The
-    fastest selected plan is returned at the top level and all selected
-    plans are also stored in ``solutions``; additional output files live
-    under ``solutions/solN/``.
+    Solutions are grouped by plan structure (used portal set + link/field
+    layout).  Different portal sets are preferred; when every portal is used
+    (so no other portal set is possible), variants with a different link or
+    field layout are kept as additional solutions.  When several candidates
+    share the same structure, only the plan with the shortest construction
+    time (``stats.build_time_s``) is kept.  The fastest selected plan is
+    returned at the top level and all selected plans are also stored in
+    ``solutions``; additional output files live under ``solutions/solN/``.
     """
     params = dict(params or {})
     try:
@@ -2148,6 +2176,7 @@ def run_multi(portals_text, params, progress=None, outdir=None,
         .isoformat(timespec='seconds')
     attempts = []          # list of (result, staging_dir or None)
     seen_sets = set()
+    seen_signatures = set()
     extra_warnings = []
     last_error = None
     consecutive_dupes = 0
@@ -2192,22 +2221,26 @@ def run_multi(portals_text, params, progress=None, outdir=None,
                 continue
 
             pset = _solution_portal_set(result)
-            if pset in seen_sets:
+            signature = _solution_plan_signature(result)
+            seen_sets.add(pset)
+            if signature in seen_signatures:
                 consecutive_dupes += 1
             else:
-                seen_sets.add(pset)
+                seen_signatures.add(signature)
                 consecutive_dupes = 0
             attempts.append((result, sol_out))
             attempt += 1
 
-            # A used-portal set that already contains every input portal
-            # cannot be varied further without dropping a portal, so stop
-            # instead of running identical seeds.
+            # If one plan already uses every input portal, no new portal set
+            # is possible; but the user still asked for N solutions, so keep
+            # trying different seeds until we have N distinct structures
+            # (or hit the attempt / duplicate limit).
             try:
                 n_portals = len(result.get('portals') or ())
             except TypeError:
                 n_portals = 0
-            if n_portals and len(pset) >= n_portals:
+            full_cover = bool(n_portals) and len(pset) >= n_portals
+            if full_cover and len(seen_signatures) >= count:
                 break
             if consecutive_dupes >= 3:
                 break
@@ -2256,8 +2289,9 @@ def run_multi(portals_text, params, progress=None, outdir=None,
     parent['solutions'] = selected
     parent['warnings'] = list(primary.get('warnings') or []) + \
         extra_warnings + [
-            '已生成 {0} 套方案（按使用的 portal 集合去重，同一批 portal '
-            '仅保留用时最短的一套；请求 {1} 套）。可在右上方「方案」切换查看。'
+            '已生成 {0} 套方案（请求 {1} 套；按方案结构去重：portal 集合与 '
+            'link/field 结构均相同才视为重复，同一结构仅保留用时最短的一套）。'
+            '可在右上方「方案」切换查看。'
             .format(len(selected), count)
         ]
     report(1.0, '方案生成完成')

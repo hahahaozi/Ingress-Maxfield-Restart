@@ -398,8 +398,10 @@ SBUL 总数；`key_preparation.txt / .csv` 增加 `SBUL` 列，页面「钥匙�
   运行中概况页显示「活跃心跳」（最近 15 秒内为活跃，超过后提示仍在计算或等待），防止用户
   误以为死机而手动中断，也避免主程序误杀长任务。
 - 参数 `num_solutions: 1–5`（前端「方案数量」）由 `planbuild.run_multi()` 用不同确定性
-  seed 与候选洗牌生成多套方案；结果按「实际使用的 portal 集合」区分方案，同一批 portal
-  只保留 `stats.build_time_s` 最短的一套（`_dedupe_solutions`），不同方案使用不同的 portal。
+  seed 与候选洗牌生成多套方案；优先尝试不同的 portal 集合。当方案已经用上全部 portal
+  （例如「当前定位最大化」「单顶点多重」等使用全部输入 portal 的模式）时，会继续用不同
+  seed 生成 **portal 集合相同但 link/field 结构不同** 的方案；按「portal 集合 + link/field
+  结构」去重，结构完全相同的只保留 `stats.build_time_s` 最短的一套（`_dedupe_solutions`）。
   结果顶层保留最快一套并附带 `solutions` 列表，每套可独立查看，额外方案输出文件保存在
   `solutions/solN/`，前端地图上方出现「方案 1/2/…」切换条；`stats.used_portals` 记录实际使用数，
   竹笋方案的 portal AP 只按实际使用的 portal 计算，切换方案时地图立即重绘。
@@ -765,9 +767,10 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
 浏览器用户脚本：`server/static/iitc-maxfield.user.js`（页面地址
 `/static/iitc-maxfield.user.js`，支持 Tampermonkey / Violentmonkey，IITC 页面为
 `https://intel.ingress.com/*`）。它给 IITC 右侧工具箱追加 **Update to Maxfield**。
-用户脚本版本 1.2.0：界面文案跟随浏览器语言（简体中文 / 繁體中文 / English / 日本語），
+用户脚本版本 1.2.1：界面文案跟随浏览器语言（简体中文 / 繁體中文 / English / 日本語），
 也可在弹窗顶部「界面语言」下拉框手动切换（保存到
-`localStorage['iitc-maxfield.lang']`）；在真实 IITC 中通过原生
+`localStorage['iitc-maxfield.lang']`），切换语言只即时更新界面文案，不重建弹窗，
+已找到的 portal 列表和填写的数据不会丢失；在真实 IITC 中通过原生
 `window.dialog` 打开，整体为 IITC 深色 + 金色强调的经典插件风格。
 
 ### 安装与使用
