@@ -2519,7 +2519,7 @@
     wireSettings();
     wireReuseDialogs();
     wireReplaceDialog();
-    wireIitcImport();
+    const iitcApplied = await wireIitcImport();
     applyTheme(themePref());
     setInterval(() => { if (themePref() === 'auto') applyTheme('auto'); }, 60000);
     restoreForm();
@@ -2551,21 +2551,25 @@
     }
     refreshHistory();
     let restored = false;
-    const last = localStorage.getItem('maxfield.lastJob');
-    if (last) {
-      try {
-        const job = await api('/api/jobs/' + encodeURIComponent(last));
-        if (job.state === 'done') {
-          await loadJob(last);
-          restored = true;
-        } else if (job.state === 'running' || job.state === 'queued') {
-          attachJob(job);
-          restored = true;
-        }
-      } catch (err) { /* stale id: fall through to latest */ }
+    // 如果是带 ?iitc=<id> 打开的页面，刚导入的 portal 列表应保持为空结果视图，
+    // 不能再自动恢复上一次任务的结果盖上来。
+    if (!iitcApplied) {
+      const last = localStorage.getItem('maxfield.lastJob');
+      if (last) {
+        try {
+          const job = await api('/api/jobs/' + encodeURIComponent(last));
+          if (job.state === 'done') {
+            await loadJob(last);
+            restored = true;
+          } else if (job.state === 'running' || job.state === 'queued') {
+            attachJob(job);
+            restored = true;
+          }
+        } catch (err) { /* stale id: fall through to latest */ }
+      }
+      // 没有可恢复的任务时，自动打开最近一次成功的结果。
+      if (!restored) await loadLatest();
     }
-    // 没有可恢复的任务时，自动打开最近一次成功的结果。
-    if (!restored) await loadLatest();
   }
 
   function applyConfigLimits(cfg) {
@@ -3487,12 +3491,25 @@
   async function applyIitcImport(imp) {
     const text = imp && imp.portals_text ? String(imp.portals_text) : '';
     if (!text.trim()) throw new Error('empty import');
+    // 新的 IITC 上传代表一次全新的 portal 列表：停止旧任务轮询并清掉旧结果视图，
+    // 否则主界面会继续显示上一次运行的结果。
+    stopPolling();
+    state.job = null;
+    state.jobId = null;
     applyPortalText(text);
+    setRunning(false);
+    resetTaskView(state.portals);
+    const pw = $('#progress-wrap');
+    if (pw) pw.hidden = true;
+    const logWrap = $('#log-wrap');
+    if (logWrap) logWrap.hidden = true;
+    hideError();
     const n = Number(imp.count) || state.portals.length;
     showNotice(TM('已从 IITC 导入') + ' [' + n + '] ' + TM('个 portal'));
   }
 
   async function wireIitcImport() {
+    let applied = false;
     // Start from the current latest id so an ordinary page load does not
     // unexpectedly replace the form with an older upload.
     try {
@@ -3512,6 +3529,7 @@
           if (data && data.import) {
             await applyIitcImport(data.import);
             state.iitcLastId = Math.max(state.iitcLastId, id);
+            applied = true;
           }
         }
         params.delete('iitc');
@@ -3540,6 +3558,7 @@
     };
     setInterval(poll, 2000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+    return applied;
   }
 
   // ------------------------------------------------------------------ history reuse / replace
@@ -4115,6 +4134,10 @@
     state.files = [];
     state.activeAgent = 0;
     map.setData(portals && portals.length ? portals : [], null);
+    const statsPane = $('#tab-stats');
+    if (statsPane) {
+      statsPane.innerHTML = '<p class="muted pad">还没有结果。填写参数并开始计算后，这里会显示 AP、link / field 数量与校验信息。</p>';
+    }
     const placeholder = (text) =>
       `<p class="muted small" style="padding:10px">${text}</p>`;
     $('#tab-route').innerHTML = placeholder('任务清单将在计算完成后生成。');
@@ -4204,6 +4227,7 @@
     }
     try {
       const job = await api('/api/jobs/' + encodeURIComponent(jobId) + '?log=1');
+      if (jobId !== state.jobId) return;
       state.job = job;
       updateProgress(job);
       if (job.state === 'done') {
@@ -4214,6 +4238,7 @@
         finishFailed(job);
       }
     } catch (err) {
+      if (jobId !== state.jobId) return;
       stopPolling();
       setRunning(false);
       showError('查询任务状态失败：' + err.message);
@@ -4342,6 +4367,7 @@
         } catch (e) { /* 忽略：拿不到日志不影响结果展示 */ }
       }
       const result = await api('/api/jobs/' + encodeURIComponent(job.id) + '/result');
+      if (state.jobId !== job.id) return;
       await loadResult(result);
       refreshHistory();
     } catch (err) {

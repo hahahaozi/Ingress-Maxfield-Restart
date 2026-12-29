@@ -791,13 +791,19 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
    `http://127.0.0.1:8010`，保存在浏览器 `localStorage` 的 `iitc-maxfield.baseUrl`）；
    勾选「上传后打开 Maxfield」会新开 `?iitc=<id>` 页面。
 6. 已打开的 Maxfield 页面每 2 秒轮询一次 `/api/iitc/import/latest`，有新上传会**自动把
-   portal 列表填入左侧表单**（不会启动计算，仍需选参数后点「开始计算」）。
+   portal 列表填入左侧表单，并清空右侧上一次任务的旧结果视图**（不会启动计算，仍需选参数
+   后点「开始计算」）。用 `?iitc=<id>` 新打开的页面同样只展示新导入的 portal，不会自动恢复
+   上一次任务的结果。
 
 ### 说明与限制
 
 - 区域判定：Polygon 用外环射线法（边界 0.5 m 容差），Circle 用球面距离
   （`radius + 0.5 m` 容差）；只收集当前 `window.portals` 中已加载的 portal。
   portal 名称里的 `;` 换成 `,`、`#` 换成全角 `＃`，避免破坏原生列表格式。
+- 读取与导出：本插件只调用 IITC Draw Tools 的绘图数据，读取 portal 列表与导出
+  Maxfield 列表均为插件内置实现，不依赖 Show All Portals、Multi Export 等其他插件。
+  多个绘制图形中只使用最后绘制的 Polygon / Circle；它只做「按形状筛选当前已加载
+  portal」，不会额外请求或显示地图范围之外的 portal。
 - 形状读取兼容：优先读 Draw tools 内存中的 `drawnItems`（圆的 `getRadius/getLatLng`、
   多边形的 `getLatLngs`），内存为空时回退扫描 `plugin-draw-tools-layer` 等本地存储
   中含 `draw-tools` 的 key（兼容 MPE 项目和旧版存储格式）。
