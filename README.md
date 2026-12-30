@@ -827,3 +827,5 @@ link 严格按「段块」顺序施工（不再让 field 完成依赖把顺序�
   若 Maxfield 地址填 `127.0.0.1/localhost`，新版 Chrome 会要求用户在弹窗中允许
   「访问本地网络」，拒绝后会上传失败（可直接改用复制粘贴）。API 无鉴权且
   `/api/iitc/*` 带 `Access-Control-Allow-Origin: *`，公网部署请自行为整个站点加访问控制。
+
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
