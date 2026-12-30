@@ -54,7 +54,8 @@ class Plan:
     def __init__(self, portals, num_agents=1, verbose=False,
                  field_strategy='maximize', field_max_depth=None,
                  field_start=None, zone_of=None, zone_strict=None,
-                 existing_links=None, under_field_limit=None):
+                 existing_links=None, under_field_limit=None,
+                 max_sbul=None):
         """
         Initialize a new Plan object.
 
@@ -92,6 +93,12 @@ class Plan:
             is already under a field when the link is thrown. Links not
             under any field (including the outer convex-hull boundary)
             are not limited. ``None`` or a value <= 0 disables the limit.
+          max_sbul :: int or None
+            Maximum total SBUL required by the finished plan. A portal
+            needs one SBUL for each additional 8 outgoing links beyond
+            the first 8, capped at 4 per portal. Candidates whose total
+            exceeds this value are discarded. ``None`` means unlimited;
+            0 means no SBUL may be used.
 
         Returns: a new Planner object
         """
@@ -109,6 +116,17 @@ class Plan:
             if under_field_limit <= 0:
                 under_field_limit = None
         self.under_field_limit = under_field_limit
+        if max_sbul is not None:
+            if (isinstance(max_sbul, bool)
+                    or not isinstance(max_sbul, (int, float))
+                    or float(max_sbul) != int(max_sbul)):
+                raise ValueError(
+                    "max_sbul must be a non-negative integer or None.")
+            max_sbul = int(max_sbul)
+            if max_sbul < 0:
+                raise ValueError(
+                    "max_sbul must be a non-negative integer or None.")
+        self.max_sbul = max_sbul
         #
         # Basic validation
         #
@@ -374,6 +392,10 @@ class Plan:
                 isinstance(getattr(result, 'graph', None), dict)
                 and result.graph.get('_reject') == 'under_field_too_long'
                 for result in failed)
+            sbul_limited = any(
+                isinstance(getattr(result, 'graph', None), dict)
+                and result.graph.get('_reject') == 'sbul_limit'
+                for result in failed)
             hint = ''
             if existing_conflict:
                 hint = (
@@ -389,6 +411,13 @@ class Plan:
                     "limited; add more portals inside the area or raise "
                     "the under-field limit.".format(
                         self.under_field_limit or 0))
+            if sbul_limited:
+                hint += (
+                    " Some attempts were discarded because the plan needed "
+                    "more SBUL than the usable-SBUL limit ({0}). Raise the "
+                    "usable-SBUL limit or reduce the portal/link count."
+                    .format(self.max_sbul if self.max_sbul is not None
+                            else 0))
             raise RuntimeError(
                 "Unable to generate any valid fielding plan from this "
                 "portal set after {0} iterations. The portals may be "

@@ -271,9 +271,10 @@ docker run -d -p 8000:8000 -v maxfield-data:/app/data ingress-maxfield
   "num_agents": 1,               // 探员数量
   "num_field_iterations": 1000,  // 随机方案数（越大越好，越慢）
   "num_cpus": 1,                 // 并行进程数（1 = 单进程；填核数可加速）
+  "max_sbul": 0,                 // 可使用 SBUL 总数上限（0/留空 = 不使用任何 SBUL；默认 0）
   "max_route_solutions": 1000,   // 路由搜索解数
   "max_route_runtime": 60,       // 路由搜索时限（秒）
-"under_field_limit": 2000,     // Field 下 link 长度上限（米，仅起点在 field 内的 link 生效；0=关闭限制）
+  "under_field_limit": 2000,     // Field 下 link 长度上限（米，仅起点在 field 内的 link 生效；0=关闭限制）
   "mode": "maximize",            // maximize / single / dual / triple / bamboo
   "layers": 3,                   // 仅 bamboo：竹笋层数 3–7 或 "max"
   "bamboo_time_limit": 120,      // 仅 bamboo：几何求解时限（秒）；0 = 不设时间上限
@@ -387,6 +388,12 @@ pip install httpx2   # starlette 1.10 的 TestClient 依赖 httpx2
 结果按 portal 输出 `out_degree` 与 `sbul_used`（0–4），`stats.sbul_total` 为全队理论
 SBUL 总数；`key_preparation.txt / .csv` 增加 `SBUL` 列，页面「钥匙与准备」表也显示
 每个 portal 的 SBUL 需求。
+- 参数 `max_sbul`（v1.7.31）：方案允许使用的 SBUL 总数上限，`0` 表示完全不使用 SBUL。
+  前端「可使用 SBUL」默认 0，留空也按 0 处理；非竹笋模式在生成候选时按最终 link 方向
+  重新统计 SBUL 总需求并淘汰超限候选，竹笋模式在几何求解完成后检查并拒绝超限方案，
+  所有模式都只接受 `stats.sbul_total <= max_sbul` 的方案。
+- 「预计 MUs」按每个 field 分别计算 MU 后累加（多层/重叠 field 会叠加），估算公式为
+  `Σ field 面积(m²) ÷ 1e6 × 2000`（按 2000 人/km² 粗估），不是游戏官方精确值。
 
 **进度与 ETA**：任务运行中「概况」页显示状态、进度、已用时，以及按当前进度线性外推的
 「预计剩余时间」和「预计完成时间（本机时间）」，进度超过 1% 后才估算；进度按阶段映射（解析→场生成→路线→校验），ETA 仅供参考。

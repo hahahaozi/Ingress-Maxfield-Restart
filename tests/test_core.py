@@ -693,6 +693,72 @@ class PlanBuildTest(unittest.TestCase):
         self.assertEqual(result['stats']['sbul_total'],
                          sum(p['sbul_used'] for p in result['portals']))
 
+    def test_max_sbul_limit_non_bamboo_and_api_defaults(self):
+        import random
+        import numpy as np
+        from server.app import _validate_request
+        with open(EXAMPLE, encoding='utf-8') as fh:
+            text = fh.read()
+        base = {
+            'num_agents': 1, 'num_field_iterations': 20, 'num_cpus': 1,
+            'max_route_solutions': 100, 'max_route_runtime': 10,
+            'output_csv': False, 'images': False, 'step_plots': False,
+            'mode': 'single', 'seed': 20261214,
+        }
+        random.seed(20261214)
+        np.random.seed(20261214)
+        # Unlimited (key omitted) yields a plan needing 1+ SBUL.
+        unlimited = run(text, dict(base))
+        needed = int(unlimited['stats']['sbul_total'])
+        self.assertGreater(needed, 0)
+        random.seed(20261214)
+        np.random.seed(20261214)
+        try:
+            zero = run(text, dict(base, max_sbul=0))
+            self.assertEqual(int(zero['stats']['sbul_total']), 0)
+        except (RuntimeError, ValueError) as exc:
+            self.assertIn('SBUL', str(exc))
+        random.seed(20261214)
+        np.random.seed(20261214)
+        limited = run(text, dict(base, max_sbul=needed))
+        self.assertLessEqual(int(limited['stats']['sbul_total']), needed)
+        # API / planbuild default: omitted/blank = 0 (no SBUL).
+        portals = self._bamboo_text(3)
+        self.assertEqual(
+            _validate_request({'portals': portals, 'params': {}})
+            ['params']['max_sbul'], 0)
+        self.assertEqual(
+            _validate_request({'portals': portals,
+                               'params': {'max_sbul': ''}})
+            ['params']['max_sbul'], 0)
+        self.assertEqual(
+            _validate_request({'portals': portals,
+                               'params': {'max_sbul': 7}})
+            ['params']['max_sbul'], 7)
+        from fastapi import HTTPException
+        for bad in (-1, 1.5, 'abc', True):
+            with self.assertRaises(HTTPException) as cm2:
+                _validate_request({'portals': portals,
+                                   'params': {'max_sbul': bad}})
+            self.assertEqual(cm2.exception.status_code, 400)
+
+    def test_max_sbul_limit_bamboo(self):
+        params = {
+            'mode': 'bamboo', 'layers': 4, 'num_agents': 1, 'num_cpus': 1,
+            'output_csv': False, 'images': False, 'step_plots': False,
+            'bamboo_time_limit': 30,
+        }
+        unlimited = run(self._bamboo_text(4), dict(params))
+        needed = int(unlimited['stats']['sbul_total'])
+        self.assertGreater(needed, 0)
+        ok = run(self._bamboo_text(4), dict(params, max_sbul=needed))
+        self.assertLessEqual(int(ok['stats']['sbul_total']), needed)
+        with self.assertRaises(ValueError) as cm:
+            run(self._bamboo_text(4), dict(params, max_sbul=needed - 1))
+        self.assertIn('SBUL', str(cm.exception))
+        with self.assertRaises(ValueError):
+            run(self._bamboo_text(4), dict(params, max_sbul=0))
+
     def test_small_plan_is_consistent_and_json_safe(self):
         params = {
             'num_agents': 2,

@@ -50,7 +50,7 @@ from .maxfield.maxfield import (PortalParseError, __version__,
 from .planbuild import (_merge_zones, _parse_existing_links,
                         _parse_start_vertices, _parse_zones)
 
-SERVER_VERSION = '1.7.30'
+SERVER_VERSION = '1.7.31'
 
 MAX_PORTALS_TEXT = 1_000_000
 
@@ -77,6 +77,7 @@ DEFAULT_PARAMS = {
     'zones_blocked_text': '',
     'start_vertices': '',
     'existing_links': [],
+    'max_sbul': 0,
 }
 
 PARAM_LIMITS = {
@@ -90,6 +91,7 @@ PARAM_LIMITS = {
     'walk_pace': (5.0, 60.0, 'float'),
     'bamboo_time_limit': (0.0, 1_000_000_000.0, 'float'),
     'num_solutions': (1, 5, 'int'),
+    'max_sbul': (0, 100_000, 'int'),
 }
 
 # Generation modes. "maximize" is the classical random-search planner;
@@ -193,6 +195,28 @@ def _start_vertices_param(params):
     return value
 
 
+def _max_sbul_param(params):
+    """Usable SBUL total: integer >= 0 (blank = 0, no SBUL allowed)."""
+    value = params.get('max_sbul', DEFAULT_PARAMS['max_sbul'])
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return 0
+    if isinstance(value, bool):
+        raise HTTPException(400, '参数 max_sbul 必须是非负整数（留空按 0 处理）')
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise HTTPException(400, '参数 max_sbul 必须是非负整数（留空按 0 处理）')
+    if number != int(number):
+        raise HTTPException(400, '参数 max_sbul 必须是非负整数（留空按 0 处理）')
+    integer = int(number)
+    minimum, maximum, _ = PARAM_LIMITS['max_sbul']
+    if not minimum <= integer <= maximum:
+        raise HTTPException(
+            400, '参数 max_sbul 必须在 {0} 到 {1} 之间（留空按 0 处理）'.format(
+                minimum, maximum))
+    return integer
+
+
 def _validate_request(body):
     if not isinstance(body, dict):
         raise HTTPException(400, '请求体必须是 JSON 对象')
@@ -232,6 +256,7 @@ def _validate_request(body):
         'zones_blocked_text': zones_blocked_text,
         'start_vertices': start_vertices,
         'existing_links': params.get('existing_links') or [],
+        'max_sbul': _max_sbul_param(params),
     }
     try:
         portals, _warnings = parse_portal_text(portals_text)
@@ -288,6 +313,8 @@ def _assistant_params(params):
             params, 'num_field_iterations')
     if 'num_cpus' in params:
         clean['num_cpus'] = _int_param(params, 'num_cpus')
+    if 'max_sbul' in params:
+        clean['max_sbul'] = _max_sbul_param(params)
     if 'max_route_solutions' in params:
         clean['max_route_solutions'] = _int_param(
             params, 'max_route_solutions')

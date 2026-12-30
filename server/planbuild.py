@@ -37,6 +37,11 @@ def _as_float(value):
     return float(value)
 
 
+def _sbul_used(out_degree):
+    """理论所需 SBUL 数：基础 8 出度，每个 SBUL +8，最多 4 个（40 出度）。"""
+    return min(4, max(0, (int(out_degree) - 8 + 7) // 8))
+
+
 def _jsonable(value):
     """
     Recursively convert numpy scalars/arrays and tuple keys into plain
@@ -730,10 +735,6 @@ def to_dict(plan, warnings, params, started_at, runtime_s,
     #
     # Portals
     #
-    def _sbul_used(out_degree):
-        """理论所需 SBUL 数：基础 8 出度，每个 SBUL +8，最多 4 个（40 出度）。"""
-        return min(4, max(0, (int(out_degree) - 8 + 7) // 8))
-
     portals = []
     for i, portal in enumerate(plan.portals):
         out_degree = _as_int(graph.out_degree(i))
@@ -1811,6 +1812,21 @@ def run(portals_text, params, progress=None, outdir=None,
             raise ValueError('link 长度上限必须是数字，或 0 表示关闭。')
         if under_limit <= 0:
             under_limit = None
+    if 'max_sbul' not in params:
+        max_sbul = None
+    else:
+        raw_max_sbul = params.get('max_sbul')
+        if raw_max_sbul in (None, ''):
+            max_sbul = 0
+        else:
+            if isinstance(raw_max_sbul, bool):
+                raise ValueError('可使用 SBUL 必须是非负整数，或留空表示不使用。')
+            try:
+                max_sbul = int(raw_max_sbul)
+            except (TypeError, ValueError):
+                raise ValueError('可使用 SBUL 必须是非负整数，或留空表示不使用。')
+            if float(raw_max_sbul) != max_sbul or max_sbul < 0:
+                raise ValueError('可使用 SBUL 必须是非负整数，或留空表示不使用。')
     #
     # Plan & optimise
     #
@@ -1823,7 +1839,8 @@ def run(portals_text, params, progress=None, outdir=None,
                 zone_of=zone_of,
                 zone_strict=zone_strict,
                 existing_links=existing_links,
-                under_field_limit=under_limit)
+                under_field_limit=under_limit,
+                max_sbul=max_sbul)
 
     def _trial_plan(triple, depth):
         """Build one plan pinned to ``triple``; return it only if valid."""
@@ -1835,7 +1852,8 @@ def run(portals_text, params, progress=None, outdir=None,
                      zone_of=zone_of,
                      zone_strict=zone_strict,
                      existing_links=existing_links,
-                     under_field_limit=under_limit)
+                     under_field_limit=under_limit,
+                     max_sbul=max_sbul)
         trial.pinned_start = True
         trial.field_max_depth = depth
         try:
@@ -1884,6 +1902,13 @@ def run(portals_text, params, progress=None, outdir=None,
                 progress=report, variant=int(variant))
         except BambooError as exc:
             raise ValueError('无法生成竹笋方案：{0}'.format(exc))
+        if max_sbul is not None:
+            used_sbul = sum(_sbul_used(plan.graph.out_degree(i))
+                            for i in plan.graph.nodes)
+            if used_sbul > max_sbul:
+                raise ValueError(
+                    '无法生成竹笋方案：SBUL 总数 {0} 超过可使用 SBUL 上限 {1}。'
+                    .format(used_sbul, max_sbul))
         if layers == 'max':
             warnings.append(
                 '竹笋层数取最大：几何求解找到 {0} 层（3–7 层范围内）。'
@@ -1911,7 +1936,8 @@ def run(portals_text, params, progress=None, outdir=None,
                          zone_of=zone_of,
                          zone_strict=zone_strict,
                          existing_links=existing_links,
-                         under_field_limit=under_limit)
+                         under_field_limit=under_limit,
+                         max_sbul=max_sbul)
             trial.pinned_start = True
             try:
                 graph = Generator(trial).generate(0)

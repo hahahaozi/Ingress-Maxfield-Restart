@@ -2591,7 +2591,7 @@
   function setParamInputs(defaults) {
     if (!defaults) return;
     ['num_agents', 'num_field_iterations', 'num_cpus', 'max_route_solutions',
-      'max_route_runtime', 'walk_pace'].forEach((key) => {
+      'max_route_runtime', 'walk_pace', 'max_sbul'].forEach((key) => {
       if (defaults[key] != null && $('#' + key)) $('#' + key).value = defaults[key];
     });
     if (defaults.under_field_limit != null) {
@@ -3081,6 +3081,7 @@
     return {
       num_agents: num('num_agents'),
       num_solutions: num('num_solutions'),
+      max_sbul: num('max_sbul'),
       no_time_limit: $('#no_time_limit') ? $('#no_time_limit').checked : false,
       num_field_iterations: num('num_field_iterations'),
       num_cpus: num('num_cpus'),
@@ -3136,7 +3137,7 @@
         ['num_agents', 'num_field_iterations', 'num_cpus',
           'max_route_solutions', 'max_route_runtime', 'under_field_limit',
           'num_solutions',
-          'walk_pace']
+          'walk_pace', 'max_sbul']
           .forEach((key) => { if (p[key] != null) $('#' + key).value = p[key]; });
         ['output_csv', 'images', 'step_plots', 'path_first', 'no_time_limit'].forEach((key) => {
           if (p[key] != null) $('#' + key).checked = !!p[key];
@@ -3191,7 +3192,8 @@
       applyPortalText($('#portals').value);
     });
     ['num_agents', 'num_field_iterations', 'num_cpus', 'max_route_solutions',
-      'max_route_runtime', 'under_field_limit', 'walk_pace', 'num_solutions'].forEach((id) => {
+      'max_route_runtime', 'under_field_limit', 'walk_pace', 'num_solutions',
+      'max_sbul'].forEach((id) => {
       $('#' + id).addEventListener('input', () => {
         if (id === 'under_field_limit') syncPresetFromLimit($('#' + id).value);
         saveForm();
@@ -3570,7 +3572,7 @@
       start_vertices: 'start-vertices' };
     const numericFields = new Set(['num_agents', 'num_field_iterations', 'num_cpus',
       'max_route_solutions', 'max_route_runtime', 'under_field_limit', 'walk_pace',
-      'num_solutions']);
+      'num_solutions', 'max_sbul']);
     const checkboxFields = new Set(['output_csv', 'images', 'step_plots', 'path_first',
       'no_time_limit']);
     Object.entries(params || {}).forEach(([key, value]) => {
@@ -4563,7 +4565,7 @@
         cls: s.backtrack_links ? 'warn' : 'ok',
         d: s.backtrack_links ? '同一探员连续 A→B 后 B→A' : '未发现连续反向 link' },
       { k: '预计 MUs', v: fmtInt(Math.round(area / 1e6 * 2000)),
-        d: '按 2000 人/km² × field 面积估算' },
+        d: '按每层 field 分别计 MU 后累加（2000 人/km² × 面积）' },
     ];
     pane.innerHTML = `<div class="stat-grid">${cards.map((c) => `
       <div class="stat ${c.cls || ''}">

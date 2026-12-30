@@ -40,6 +40,14 @@ _AP_PER_PORTAL = 1750 # assuming capture and full resonator deployment
 _AP_PER_LINK = 313
 _AP_PER_FIELD = 1250
 
+
+def _sbul_total(graph):
+    """Total SBUL required for the graph's current outgoing degrees."""
+    return sum(
+        min(4, max(0, (int(graph.out_degree(i)) - 8 + 7) // 8))
+        for i in graph.nodes)
+
+
 def _orient(a, b, c):
     """Signed area of the triangle (a, b, c)."""
     return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
@@ -227,6 +235,20 @@ class Generator:
             graph.graph['_reject'] = 'no-solution'
             return graph
         #
+        # Reject plans whose total SBUL requirement exceeds the usable
+        # SBUL limit.  The per-portal SBUL need depends only on the
+        # outgoing link count: first 8 links are free, then one SBUL per
+        # additional 8 links, capped at 4 SBUL (40 outgoing links).
+        #
+        max_sbul = getattr(self.plan, 'max_sbul', None)
+        if max_sbul is not None:
+            if _sbul_total(graph) > max_sbul:
+                graph.ap = -1
+                graph.length = np.inf
+                graph.max_keys = np.inf
+                graph.graph['_reject'] = 'sbul_limit'
+                return graph
+        #
         # Reject plans that would require crossing links.  Ingress
         # forbids link crossings, and the classical Maxfield
         # decomposition is not guaranteed to be planar for heavily
@@ -299,6 +321,17 @@ class Generator:
                 graph.max_keys = np.inf
                 graph.graph['_reject'] = 'under_field_too_long'
                 return graph
+        #
+        # Re-ordering can change the final direction of links, so enforce
+        # the usable-SBUL budget against the final outgoing degrees too.
+        #
+        max_sbul = getattr(self.plan, 'max_sbul', None)
+        if max_sbul is not None and _sbul_total(graph) > max_sbul:
+            graph.ap = -1
+            graph.length = np.inf
+            graph.max_keys = np.inf
+            graph.graph['_reject'] = 'sbul_limit'
+            return graph
         #
         # Save link and field numbers to graph
         #

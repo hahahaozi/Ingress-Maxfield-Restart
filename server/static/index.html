@@ -119,6 +119,9 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
         <label>迭代次数<span class="tip" tabindex="0" aria-label="参数说明">!<span class="tip-body">随机搜索候选 field 方案的轮数，每轮尝试一组三角形组合。越大越可能拿到更好的 field / 更高 AP，但耗时近似线性增长。<br><br>建议：小区域 300–1000；想多冲 field 2000–5000；42 个 portal 这种规模 1000 起步。同一列表多跑几次也可能拿到更好的方案。<br><br>竹笋为确定性几何求解，不使用此项。</span></span>
           <input type="number" id="num_field_iterations" value="1000" min="1" max="100000" step="1">
         </label>
+        <label>可使用 SBUL<span class="tip" tabindex="0" aria-label="SBUL 使用上限说明">!<span class="tip-body">本方案允许使用的 SBUL 总数上限。留空或 0 = 不使用任何 SBUL（任何需要 SBUL 的候选方案都会被淘汰）；填 N = 方案的理论 SBUL 总数不得超过 N。<br><br>SBUL 按 portal 出度计算：出度 1–8 不用 SBUL，9–16 需 1 个，17–24 需 2 个，25–32 需 3 个，33–40 需 4 个（每个 portal 最多 4 个）。所有模式（含竹笋）都会按此上限淘汰超出的方案。</span></span>
+          <input type="number" id="max_sbul" value="0" min="0" max="100000" step="1" placeholder="0（不使用）">
+        </label>
         <label class="span2">并行 CPU<span class="tip" tabindex="0" aria-label="参数说明">!<span class="tip-body">建议不超过物理核数，但不是越多越好，因为每个进程都有独立的 numpy/ortools 内存（几十~上百 MB，大列表更高）。<br><br>建议：4 核填 3、6 核填 5、8 核填 7；内存紧张就降到 1。上限 32。</span></span>
           <input type="number" id="num_cpus" value="1" min="1" max="32" step="1">
         </label>
@@ -471,7 +474,7 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
   </div>
 </div>
 
-<script src="/static/i18n.js?v=7"></script>
-<script src="/static/app.js?v=89"></script>
+<script src="/static/i18n.js?v=8"></script>
+<script src="/static/app.js?v=90"></script>
 </body>
 </html>
