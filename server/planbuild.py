@@ -2232,8 +2232,11 @@ def run_multi(portals_text, params, progress=None, outdir=None,
                     f = max(0.0, min(1.0, float(frac)))
                 except (TypeError, ValueError):
                     f = 0.0
+                found = min(len(seen_signatures), count)
                 report((attempt + f) / float(max_attempts),
-                       '方案 {0} · {1}'.format(attempt + 1, msg))
+                       'candidate {0}/{1} (target {2} solutions, found {3}/{2})'
+                       ' · {4}'.format(attempt + 1, max_attempts, count,
+                                      found, msg))
 
             try:
                 result = run(portals_text, sub, progress=_sub_progress,
@@ -2320,5 +2323,5 @@ def run_multi(portals_text, params, progress=None, outdir=None,
             '可在右上方「方案」切换查看。'
             .format(len(selected), count)
         ]
-    report(1.0, '方案生成完成')
+    report(1.0, 'solutions ready ({0}/{1})'.format(len(selected), count))
     return parent

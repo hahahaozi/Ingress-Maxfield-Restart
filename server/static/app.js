@@ -4302,7 +4302,8 @@
     const hbAge = hbAt ? Math.max(0, Math.round((now - hbAt) / 1000)) : null;
     const noLimit = job.timeout === 0 || !!(job.params && job.params.no_time_limit);
     if (state.eta.jobId !== job.id) {
-      state.eta = { jobId: job.id, frac, changedAt: now, stalled: false };
+      state.eta = { jobId: job.id, frac, changedAt: now, stalled: false,
+        finishAt: null };
     } else if (frac !== state.eta.frac) {
       state.eta.frac = frac;
       state.eta.changedAt = now;
@@ -4310,17 +4311,35 @@
     } else if (now - state.eta.changedAt > 20000) {
       state.eta.stalled = true;
     }
+    // 预计剩余时间只减不增：进度暂时不动时 elapsed 会继续变大，
+    // 若每次都用 elapsed/frac 重算，显示会一步步「涨回去」。改为记录
+    // 预计完成时刻（finishAt），每次只用更早的估算更新它。
+    if (job.started_at && frac > 0.01) {
+      const remain = Math.max(0, elapsed * (1 - frac) / frac);
+      const finish = now + remain * 1000;
+      if (state.eta.finishAt == null || finish < state.eta.finishAt) {
+        state.eta.finishAt = finish;
+      }
+    }
+    if (state.eta.finishAt != null) {
+      const remainMs = state.eta.finishAt - now;
+      if (remainMs <= 0) {
+        eta.text = '即将完成';
+      } else {
+        const remain = remainMs / 1000;
+        eta.text = remain >= 60
+          ? `${Math.floor(remain / 60)} 分 ${Math.round(remain % 60)} 秒`
+          : `${Math.ceil(remain)} 秒`;
+      }
+      const doneAt = new Date(state.eta.finishAt);
+      eta.sub = remainMs <= 0
+        ? '预计完成时间已到，正在收尾'
+        : `预计完成 ${doneAt.toLocaleTimeString(uiLocale(), { hour12: false })}（本机时间）`;
+    }
     if (job.state === 'queued') {
       eta.sub = '排队中，开始计算后估算';
     } else if (state.eta.stalled) {
       eta.sub = '进度超过 20 秒未更新，等待计算进程…';
-    } else if (job.started_at && frac > 0.01) {
-      const remain = Math.max(0, elapsed * (1 - frac) / frac);
-      eta.text = remain >= 60
-        ? `${Math.floor(remain / 60)} 分 ${Math.round(remain % 60)} 秒`
-        : `${Math.round(remain)} 秒`;
-      const doneAt = new Date(now + remain * 1000);
-      eta.sub = `预计完成 ${doneAt.toLocaleTimeString(uiLocale(), { hour12: false })}（本机时间）`;
     }
     let hbText = '—';
     let hbSub = '等待计算进程上报心跳';

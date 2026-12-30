@@ -50,7 +50,7 @@ from .maxfield.maxfield import (PortalParseError, __version__,
 from .planbuild import (_merge_zones, _parse_existing_links,
                         _parse_start_vertices, _parse_zones)
 
-SERVER_VERSION = '1.7.31'
+SERVER_VERSION = '1.7.32'
 
 MAX_PORTALS_TEXT = 1_000_000
 

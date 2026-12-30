@@ -613,6 +613,38 @@ class PlanBuildTest(unittest.TestCase):
         self.assertLess(sum(pool.calls), 100)
         self.assertGreaterEqual(sum(pool.calls), 80)
 
+    def test_pool_progress_uses_global_iteration_counts(self):
+        # Regression: the pool reports progress inside each chunk; the UI must
+        # show "done / num_field_iterations", not "done / chunk_size".
+        from server.maxfield.generator import Generator
+        from server.maxfield.plan import Plan
+        portals, _warnings = parse_portal_text(self.text)
+
+        class FakePool:
+            size = 1
+
+            def run_batch(self, plan, total, report=None, limit=None):
+                out = []
+                for index in range(total):
+                    out.append(Generator(plan).generate(index))
+                    if report is not None:
+                        report((index + 1) / float(total),
+                               'generating fields ~{0}/{1}'.format(
+                                   index + 1, total))
+                return out
+
+        events = []
+        plan = Plan(portals)
+        plan.optimize(num_field_iterations=20, num_cpus=1,
+                      pool=FakePool(),
+                      progress=lambda frac, msg: events.append((frac, msg)))
+        messages = [msg for _frac, msg in events]
+        self.assertIn('generating field plans (16/20)', messages)
+        self.assertIn('generating field plans (20/20)', messages)
+        self.assertNotIn('generating fields ~', ' '.join(messages))
+        # reported fractions map to the global iteration count (16 / 20 * 0.4)
+        self.assertTrue(any(abs(frac - 0.32) < 1e-9 for frac, _ in events))
+
     def test_bamboo_existing_link_is_reused(self):
         params = {
             'mode': 'bamboo',
@@ -1719,6 +1751,43 @@ class MultiSolutionTest(unittest.TestCase):
         self.assertEqual(len(out), 2)
         self.assertEqual(out[0]['stats']['build_time_s'], 12.0)
         self.assertEqual(out[1]['stats']['build_time_s'], 20.0)
+
+    def test_run_multi_progress_reports_candidate_not_solution(self):
+        # Requesting 2 solutions allows up to 4 candidate attempts. Progress
+        # must say "candidate i/4", not "方案 i" (which looked like solution 4).
+        from server import planbuild
+        progress = []
+        calls = []
+
+        def fake_run(portals_text, sub, progress=None, **kwargs):
+            n = len(calls)
+            calls.append(sub)
+            if progress is not None:
+                progress(0.5, 'generating field plans (500/1000)')
+            link = {'o': 0, 'd': n + 1, 'order': 0}
+            return {
+                'portals': [{'name': 'p', 'lat': 0.0, 'lon': 0.0}] * 4,
+                'links': [link], 'fields': [], 'existing_links': [],
+                'params': dict(sub), 'warnings': [],
+                'stats': {'build_time_s': float(10 + n), 'ap': 100.0,
+                          'total_walk_m': 1.0, 'total_wait_s': 0.0},
+            }
+
+        with mock.patch.object(planbuild, 'run', side_effect=fake_run):
+            result = planbuild.run_multi(
+                self.PORTALS,
+                {'mode': 'single', 'num_field_iterations': 1000,
+                 'num_cpus': 1, 'num_solutions': 2},
+                progress=lambda frac, msg: progress.append((frac, msg)))
+        self.assertEqual(len(result['solutions']), 2)
+        self.assertEqual(len(calls), 2)
+        msgs = [msg for _frac, msg in progress]
+        self.assertIn('candidate 1/4 (target 2 solutions, found 0/2) · '
+                      'generating field plans (500/1000)', msgs)
+        self.assertIn('candidate 2/4 (target 2 solutions, found 1/2) · '
+                      'generating field plans (500/1000)', msgs)
+        self.assertIn('solutions ready (2/2)', msgs)
+        self.assertTrue(all('方案 ' not in m for m in msgs))
 
     def test_dedupe_keeps_same_portal_set_with_different_structure(self):
         from server.planbuild import _dedupe_solutions, _solution_plan_signature

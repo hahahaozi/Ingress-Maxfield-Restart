@@ -273,8 +273,11 @@ class Plan:
                 base = done
 
                 def _chunk_report(frac, msg, base=base, n=n_chunk):
-                    report(0.4 * (base + frac * n) / num_field_iterations,
-                           msg)
+                    done_now = min(num_field_iterations,
+                                   base + int(round(frac * n)))
+                    report(0.4 * done_now / num_field_iterations,
+                           "generating field plans ({0}/{1})".format(
+                               done_now, num_field_iterations))
 
                 chunk_results = pool.run_batch(
                     self, n_chunk, report=_chunk_report,
