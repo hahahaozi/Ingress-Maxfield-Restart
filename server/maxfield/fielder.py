@@ -75,6 +75,9 @@ class Fielder:
         # that would cross an existing link (Inress forbids crossings).
         #
         self.graph.graph['_portals_gno'] = np.asarray(portals_gno)
+        # Keep an O(1)-lookup list of fixed existing links so add_link()
+        # does not scan every generated edge on every candidate call.
+        self.graph.graph['_existing_links'] = list(self.existing_edges)
 
     def _zone(self, gno):
         """Return the soft zone id of a portal (-1 = no zone)."""

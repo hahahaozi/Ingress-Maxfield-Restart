@@ -530,6 +530,89 @@ class PlanBuildTest(unittest.TestCase):
         with self.assertRaises(DeadendError):
             add_link(graph, 2, 3)
 
+    def test_add_link_uses_cached_existing_links(self):
+        import numpy as np
+        import networkx as nx
+        from server.maxfield.field import DeadendError, add_link
+        points = np.array([[0.0, 0.0], [2.0, 2.0], [2.0, 0.0],
+                           [0.0, 2.0]])
+        graph = nx.DiGraph()
+        graph.graph['_portals_gno'] = points
+        # The Fielder path stores existing links in this cache instead of
+        # scanning all graph edges on every candidate link.
+        graph.graph['_existing_links'] = [(0, 1)]
+        graph.add_edge(0, 1, existing=True, order=-1,
+                       reversible=False, fields=[], depends=[])
+        with self.assertRaises(DeadendError):
+            add_link(graph, 2, 3)
+
+    def test_non_exterior_final_links_can_reverse_at_outbound_limit(self):
+        import networkx as nx
+        from server.maxfield.field import Field
+        graph = nx.DiGraph()
+        for node in range(50):
+            graph.add_node(node)
+        graph.link_order = []
+        for other in range(3, 43):
+            graph.add_edge(0, other, order=0, reversible=False,
+                           fields=[], depends=[])
+            graph.link_order.append((0, other))
+        field = Field((0, 1, 2), exterior=False)
+        field.build_final_links(graph, [(0.0, 0.0)] * 50)
+        self.assertTrue(graph.has_edge(1, 0))
+        self.assertTrue(graph.has_edge(2, 0))
+        self.assertFalse(graph.has_edge(0, 1))
+        self.assertFalse(graph.has_edge(0, 2))
+
+    def test_large_dual_portal_set_generates_without_stall(self):
+        from server.maxfield.plan import Plan
+        portals = []
+        for i in range(20):
+            for j in range(20):
+                portals.append({
+                    'name': 'p{0}_{1}'.format(i, j),
+                    'lat': 38.0 + i * 0.0003,
+                    'lon': -78.0 + j * 0.0004,
+                    'keys': 0,
+                    'sbul': False,
+                })
+        plan = Plan(portals, field_strategy='dual', field_max_depth=3)
+        started = time.time()
+        plan.optimize(num_field_iterations=1, num_cpus=1)
+        elapsed = time.time() - started
+        # Before the reversible non-exterior jet-link fix this took
+        # minutes because the dual strategy kept hitting outbound-link
+        # dead ends.  Keep a generous bound for slow CI machines.
+        self.assertLess(elapsed, 30.0)
+        self.assertGreater(plan.graph.num_links, 0)
+        self.assertGreater(plan.graph.num_fields, 0)
+
+    def test_pool_path_stops_after_ap_convergence(self):
+        from server.maxfield.generator import Generator
+        from server.maxfield.plan import Plan
+        portals, _warnings = parse_portal_text(self.text)
+
+        class FakePool:
+            size = 1
+            calls = []
+
+            def run_batch(self, plan, total, report=None, limit=None):
+                self.calls.append(total)
+                out = []
+                for index in range(total):
+                    out.append(Generator(plan).generate(index))
+                    if report is not None:
+                        report((index + 1) / float(total), 'fake')
+                return out
+
+        pool = FakePool()
+        plan = Plan(portals)
+        plan.optimize(num_field_iterations=100, num_cpus=1, pool=pool)
+        # patience = max(64, 100 // 5) = 64; batches of 16 stop at 80
+        # instead of dispatching all 100 iterations.
+        self.assertLess(sum(pool.calls), 100)
+        self.assertGreaterEqual(sum(pool.calls), 80)
+
     def test_bamboo_existing_link_is_reused(self):
         params = {
             'mode': 'bamboo',

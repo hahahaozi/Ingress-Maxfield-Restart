@@ -61,23 +61,58 @@ def _count_crossings(graph, portals_gno):
     Ingress forbids crossing links.  ``graph`` must already contain
     all links of a complete plan.
     """
-    coords = portals_gno
+    coords = np.asarray(portals_gno)
     # Existing links may already cross each other in the user's data; only
     # crossings involving a newly planned link make the plan invalid.
     links = [(int(u), int(v), bool(data.get('existing')))
              for u, v, data in graph.edges(data=True)]
+    n = len(links)
+    if n < 2:
+        return 0, 0
+    # Precompute bounding boxes and sweep by minimum x.  A pair can only
+    # cross if their x/y boxes overlap, which removes most of the O(E^2)
+    # checks for large plans (700 portals => 2000+ links).
+    items = []
+    for a, b, existing in links:
+        pa = coords[a]
+        pb = coords[b]
+        x1 = pa[0] if pa[0] < pb[0] else pb[0]
+        x2 = pb[0] if pa[0] < pb[0] else pa[0]
+        y1 = pa[1] if pa[1] < pb[1] else pb[1]
+        y2 = pb[1] if pa[1] < pb[1] else pa[1]
+        items.append((x1, x2, y1, y2, a, b, existing))
+    items.sort(key=lambda item: item[0])
     crossings = 0
     existing_crossings = 0
-    for i in range(len(links)):
-        a, b, ea = links[i]
-        pa, pb = coords[a], coords[b]
-        for j in range(i + 1, len(links)):
-            c, d, eb = links[j]
+    for i in range(n):
+        x1, x2, y1, y2, a, b, ea = items[i]
+        pa = coords[a]
+        pb = coords[b]
+        for j in range(i + 1, n):
+            ox1, ox2, oy1, oy2, c, d, eb = items[j]
+            if ox1 >= x2:
+                break
+            if oy1 >= y2 or oy2 <= y1:
+                continue
             if ea and eb:
                 continue
-            if len({a, b, c, d}) < 4:
+            if a == c or a == d or b == c or b == d:
                 continue
-            if _segments_cross(pa, pb, coords[c], coords[d]):
+            # Inline the orientation test: this loop runs over every
+            # nearby link pair and Python function-call overhead dominates.
+            pc = coords[c]
+            pd = coords[d]
+            abx = pb[0] - pa[0]
+            aby = pb[1] - pa[1]
+            o1 = abx * (pc[1] - pa[1]) - aby * (pc[0] - pa[0])
+            o2 = abx * (pd[1] - pa[1]) - aby * (pd[0] - pa[0])
+            if o1 * o2 >= -1e-15:
+                continue
+            cdx = pd[0] - pc[0]
+            cdy = pd[1] - pc[1]
+            o3 = cdx * (pa[1] - pc[1]) - cdy * (pa[0] - pc[0])
+            o4 = cdx * (pb[1] - pc[1]) - cdy * (pb[0] - pc[0])
+            if o3 * o4 < -1e-15:
                 crossings += 1
                 if ea or eb:
                     existing_crossings += 1

@@ -237,10 +237,46 @@ class Plan:
             if self.verbose:
                 print("Starting field generation with warm pool.")
                 start_time = time.time()
-            results = pool.run_batch(
-                self, num_field_iterations,
-                report=lambda frac, msg: report(0.78 * frac, msg),
-                limit=(None if num_cpus < 1 else num_cpus))
+            # Submit in small chunks so the same AP-stagnation early stop as
+            # the single-CPU path can apply.  Dispatching all 1000 iterations
+            # at once made big dual/multi-layer jobs run for tens of minutes
+            # even when the very first plan already reached the maximum AP.
+            pool_workers = max(1, min(
+                getattr(pool, 'size', 1) or 1,
+                pool.size if num_cpus < 1 else num_cpus))
+            chunk_size = max(16, pool_workers * 4)
+            patience = max(64, num_field_iterations // 5)
+            results = []
+            done = 0
+            best_ap = -1.0
+            best_at = 0
+            while done < num_field_iterations:
+                n_chunk = min(chunk_size, num_field_iterations - done)
+                base = done
+
+                def _chunk_report(frac, msg, base=base, n=n_chunk):
+                    report(0.4 * (base + frac * n) / num_field_iterations,
+                           msg)
+
+                chunk_results = pool.run_batch(
+                    self, n_chunk, report=_chunk_report,
+                    limit=(None if num_cpus < 1 else num_cpus))
+                for result in chunk_results:
+                    done += 1
+                    results.append(result)
+                    if result.ap > best_ap:
+                        best_ap = result.ap
+                        best_at = done
+                if (done - best_at > patience and
+                        done >= patience):
+                    report(0.4 * done / num_field_iterations,
+                           "提前收敛，已生成 {0}/{1} 个方案".format(
+                               done, num_field_iterations))
+                    if self.verbose:
+                        print("Early stop after {0} iterations "
+                              "(no better AP for {1}).".format(
+                                  done, patience))
+                    break
             if self.verbose:
                 print("Field generation runtime: {0:.1f} seconds.".
                       format(time.time()-start_time))

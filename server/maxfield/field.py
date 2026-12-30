@@ -30,6 +30,10 @@ import numpy as np
 
 # 设计模式按理论最大计算：每个 portal 可装最多 4 个 SBUL，即 40 条出站 link。
 _OUTGOING_LIMIT = 40
+# How many near-target candidates the single/dual/triple strategies may
+# choose from.  A larger pool explores more decompositions, but retries
+# of dead-end divisions can grow exponentially on big portal sets.
+_SPLIT_POOL_SIZE = 3
 
 
 class DeadendError(Exception):
@@ -113,12 +117,17 @@ def add_link(graph, portal1, portal2, reversible=False):
     #
     coords = (graph.graph.get('_portals_gno')
               if getattr(graph, 'graph', None) is not None else None)
-    if coords is not None:
+    existing_links = (graph.graph.get('_existing_links')
+                      if getattr(graph, 'graph', None) is not None else None)
+    if coords is not None and existing_links is None:
+        # Backwards compatibility for direct callers that only seed the
+        # graph with existing edges (Fielder sets the cached list).
+        existing_links = [(u, v) for u, v, data in graph.edges(data=True)
+                          if data.get('existing')]
+    if coords is not None and existing_links:
         coords = np.asarray(coords)
         pa, pb = coords[portal1], coords[portal2]
-        for u, v, data in graph.edges(data=True):
-            if not data.get('existing'):
-                continue
+        for u, v in existing_links:
             if len({int(portal1), int(portal2), int(u), int(v)}) < 4:
                 continue
             if _segments_cross(pa, pb, coords[u], coords[v]):
@@ -447,7 +456,7 @@ class Field:
             # the mode's intent (split near the target) while letting
             # the builder retry cheaply.
             #
-            order = np.argsort(dists)[:3]
+            order = np.argsort(dists)[:_SPLIT_POOL_SIZE]
             self.splitter = candidates[int(np.random.choice(order))]
         else:
             self.splitter = np.random.choice(candidates)
@@ -496,19 +505,13 @@ class Field:
         # Check that this field hasn't already been completed by
         # neighbors
         #
-        e01 = None
-        e02 = None
-        if graph.has_edge(self.vertices[0], self.vertices[1]):
-            e01 = graph.edges[self.vertices[0], self.vertices[1]]
-        elif graph.has_edge(self.vertices[1], self.vertices[0]):
-            e01 = graph.edges[self.vertices[1], self.vertices[0]]
-        if graph.has_edge(self.vertices[0], self.vertices[2]):
-            e02 = graph.edges[self.vertices[0], self.vertices[2]]
-        elif graph.has_edge(self.vertices[2], self.vertices[0]):
-            e02 = graph.edges[self.vertices[2], self.vertices[0]]
-        if (e01 is not None and e02 is not None and
-                not (e01.get('existing') or e02.get('existing'))):
-            raise DeadendError("Final vertex completed by neighbor(s)")
+        # Anchors may already have one/both side links because a sibling
+        # field or a neighbouring first-generation field added them.  That
+        # does not block filling this triangle: add_link() is idempotent
+        # for existing edges, and the remaining interior still has to be
+        # split and fielded.  Raising here used to trigger a full rebuild
+        # of the parent tree, which explodes combinatorially for large
+        # portal sets (especially the dual strategy).
         #
         # Find portals within this field, and split into children
         #
@@ -565,9 +568,9 @@ class Field:
                      reversible=True)
         else:
             add_link(graph, self.vertices[0], self.vertices[1],
-                     reversible=False)
+                     reversible=True)
             add_link(graph, self.vertices[0], self.vertices[2],
-                     reversible=False)
+                     reversible=True)
         #
         # Build jet links for children
         #
@@ -588,15 +591,16 @@ class Field:
         #
         # Get all three links for this field
         #
-        links = [link for link in itertools.permutations(self.vertices, 2)
-                 if graph.has_edge(link[0], link[1])]
+        v = self.vertices
+        links = [(v[0], v[1]), (v[0], v[2]), (v[1], v[0]),
+                 (v[1], v[2]), (v[2], v[0]), (v[2], v[1])]
+        links = [link for link in links if graph.has_edge(link[0], link[1])]
         if len(links) != 3:
             raise ValueError("Field does not have three edges!")
-        link_orders = [graph.edges[link]['order'] for link in links]
         #
         # Determine which link is last and completes this field
         #
-        lastlink = links[np.argmax(link_orders)]
+        lastlink = max(links, key=lambda link: graph.edges[link]['order'])
         graph.edges[lastlink]['fields'].append(self.vertices)
         #
         # If not exterior, the last link depends on the other two.
