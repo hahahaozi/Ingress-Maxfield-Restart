@@ -739,17 +739,18 @@ class PlanBuildTest(unittest.TestCase):
         }
         random.seed(20261214)
         np.random.seed(20261214)
-        # Unlimited (key omitted) yields a plan needing 1+ SBUL.
+        # Unlimited (key omitted) lets direction optimisation use SBUL
+        # when it improves keys/routes.
         unlimited = run(text, dict(base))
         needed = int(unlimited['stats']['sbul_total'])
-        self.assertGreater(needed, 0)
+        self.assertGreaterEqual(needed, 0)
         random.seed(20261214)
         np.random.seed(20261214)
-        try:
-            zero = run(text, dict(base, max_sbul=0))
-            self.assertEqual(int(zero['stats']['sbul_total']), 0)
-        except (RuntimeError, ValueError) as exc:
-            self.assertIn('SBUL', str(exc))
+        # Directions can now be chosen to avoid SBUL entirely.
+        zero = run(text, dict(base, max_sbul=0))
+        self.assertEqual(int(zero['stats']['sbul_total']), 0)
+        self.assertLessEqual(
+            max(int(p['out_degree']) for p in zero['portals']), 8)
         random.seed(20261214)
         np.random.seed(20261214)
         limited = run(text, dict(base, max_sbul=needed))
@@ -1931,3 +1932,121 @@ class MultiSolutionTest(unittest.TestCase):
                     self.assertNotIn('api_key', json.dumps(report).lower())
                     bad = client.post('/api/report-error', json={'portals_text': 42})
                     self.assertEqual(bad.status_code, 400)
+
+
+class LinkOrientationTest(unittest.TestCase):
+    """Direction optimisation for new links."""
+
+    def _graph(self, edges, node_count=4):
+        import networkx as nx
+        g = nx.DiGraph()
+        g.add_nodes_from(range(node_count))
+        for i, (u, v, data) in enumerate(edges):
+            attrs = {'order': i, 'reversible': True}
+            attrs.update(data or {})
+            g.add_edge(u, v, **attrs)
+        return g
+
+    def test_main_vertex_prefers_destination(self):
+        import numpy as np
+        from server.maxfield.orient import orient_links
+        g = self._graph([(0, 1, None), (0, 2, None), (1, 2, None)])
+        gno = np.array([[0., 0.], [10., 0.], [0., 10.], [9., 9.]])
+        dists = (np.abs(gno[:, None, :] - gno[None, :, :]).sum(-1) * 100).astype(int)
+        ok, reason = orient_links(
+            g, gno, dists, under_field_limit=None, max_sbul=0,
+            main_vertices=[0], key_count=[5, 5, 5, 5])
+        self.assertTrue(ok, reason)
+        self.assertEqual(g.in_degree(0), 2)
+        self.assertEqual(g.out_degree(0), 0)
+
+    def test_sbul_budget_is_enforced(self):
+        import numpy as np
+        from server.maxfield.orient import orient_links, sbul_used
+        n = 11
+        edges = [(0, i, {'reversible': False}) for i in range(1, n)]
+        g = self._graph(edges, node_count=n)
+        gno = np.array([[i * 10., 0.] for i in range(n)])
+        dists = (np.abs(gno[:, None, :] - gno[None, :, :]).sum(-1) * 10).astype(int)
+        ok, reason = orient_links(
+            g, gno, dists, under_field_limit=None, max_sbul=0,
+            main_vertices=[], key_count=[0] * n)
+        self.assertFalse(ok)
+        self.assertEqual(reason, 'sbul_limit')
+        g2 = self._graph(edges, node_count=n)
+        ok, reason = orient_links(
+            g2, gno, dists, under_field_limit=None, max_sbul=1,
+            main_vertices=[], key_count=[0] * n)
+        self.assertTrue(ok, reason)
+        self.assertEqual(g2.out_degree(0), 10)
+        self.assertEqual(sbul_used(g2.out_degree(0)), 1)
+
+    def test_flexible_links_stay_within_free_outdegree(self):
+        import networkx as nx
+        import numpy as np
+        from server.maxfield.orient import orient_links
+        n = 13
+        edges = [(0, i, None) for i in range(1, n)]
+        g = self._graph(edges, node_count=n)
+        gno = np.array([[i * 10., 0.] for i in range(n)])
+        dists = (np.abs(gno[:, None, :] - gno[None, :, :]).sum(-1) * 10).astype(int)
+        ok, reason = orient_links(
+            g, gno, dists, under_field_limit=None, max_sbul=0,
+            main_vertices=[], key_count=[0] * n)
+        self.assertTrue(ok, reason)
+        self.assertEqual(g.number_of_edges(), 12)
+        self.assertLessEqual(max(dict(g.out_degree()).values()), 8)
+        # The undirected set of links is unchanged; only directions flip.
+        expected = {frozenset(e[:2]) for e in edges}
+        self.assertEqual({frozenset(e) for e in g.edges}, expected)
+
+    def test_long_link_origin_under_prior_field_is_disallowed(self):
+        import numpy as np
+        from server.maxfield.orient import orient_links
+        # Triangle (2,3,4) is completed by link (2,1) at order 0. Portal 0
+        # lies inside it, so the long link (0,1) at order 1 must be thrown
+        # from 1, not from 0.
+        g = self._graph([
+            (2, 1, {'reversible': False, 'fields': [[2, 3, 4]]}),
+            (0, 1, {'reversible': True}),
+        ], node_count=5)
+        gno = np.array([[1., 1.], [20., 20.], [0., 0.], [10., 0.], [0., 10.]])
+        dists = (np.abs(gno[:, None, :] - gno[None, :, :]).sum(-1) * 100).astype(int)
+        if dists[0, 1] <= 2000:
+            dists[0, 1] = dists[1, 0] = 3000
+        ok, reason = orient_links(
+            g, gno, dists, under_field_limit=2000, max_sbul=0,
+            main_vertices=[1], key_count=[0] * 5)
+        self.assertTrue(ok, reason)
+        self.assertTrue(g.has_edge(1, 0))
+        self.assertFalse(g.has_edge(0, 1))
+        # Both endpoints inside a prior field: impossible.
+        g2 = self._graph([
+            (2, 1, {'reversible': False, 'fields': [[2, 3, 4]]}),
+            (0, 1, {'reversible': True}),
+        ], node_count=5)
+        gno2 = np.array([[1., 1.], [2., 2.], [0., 0.], [10., 0.], [0., 10.]])
+        dists2 = (np.abs(gno2[:, None, :] - gno2[None, :, :]).sum(-1) * 100).astype(int)
+        dists2[0, 1] = dists2[1, 0] = 3000
+        ok, reason = orient_links(
+            g2, gno2, dists2, under_field_limit=2000, max_sbul=0,
+            main_vertices=[], key_count=[0] * 5)
+        self.assertFalse(ok)
+        self.assertEqual(reason, 'under_field_too_long')
+
+    def test_existing_links_keep_direction_and_consume_capacity(self):
+        import numpy as np
+        from server.maxfield.orient import orient_links
+        g = self._graph([
+            (0, 1, {'existing': True}),
+            (0, 2, None),
+        ], node_count=3)
+        gno = np.array([[0., 0.], [10., 0.], [0., 10.]])
+        dists = (np.abs(gno[:, None, :] - gno[None, :, :]).sum(-1) * 100).astype(int)
+        ok, reason = orient_links(
+            g, gno, dists, under_field_limit=None, max_sbul=0,
+            main_vertices=[0], key_count=[0, 0, 0])
+        self.assertTrue(ok, reason)
+        self.assertTrue(g.has_edge(0, 1))
+        self.assertTrue(g.has_edge(2, 0))
+        self.assertEqual(g.out_degree(0), 1)

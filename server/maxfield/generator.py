@@ -31,6 +31,7 @@ from .fielder import Fielder
 from .reorder import reorder_links_origin
 from .reorder import reorder_links_depends
 from .reorder import get_path_length
+from .orient import orient_links
 
 # Timeout link reordering after this many iterations
 _N_REORDER_ATTEMPTS = 100
@@ -235,20 +236,6 @@ class Generator:
             graph.graph['_reject'] = 'no-solution'
             return graph
         #
-        # Reject plans whose total SBUL requirement exceeds the usable
-        # SBUL limit.  The per-portal SBUL need depends only on the
-        # outgoing link count: first 8 links are free, then one SBUL per
-        # additional 8 links, capped at 4 SBUL (40 outgoing links).
-        #
-        max_sbul = getattr(self.plan, 'max_sbul', None)
-        if max_sbul is not None:
-            if _sbul_total(graph) > max_sbul:
-                graph.ap = -1
-                graph.length = np.inf
-                graph.max_keys = np.inf
-                graph.graph['_reject'] = 'sbul_limit'
-                return graph
-        #
         # Reject plans that would require crossing links.  Ingress
         # forbids link crossings, and the classical Maxfield
         # decomposition is not guaranteed to be planar for heavily
@@ -296,6 +283,42 @@ class Generator:
             #
             reset(graph)
             num_tries += 1
+        #
+        # Choose final link directions.  Field construction fixes an
+        # arbitrary orientation, but Ingress links can be thrown from
+        # either endpoint.  Orient to respect the outgoing 40-link cap,
+        # the SBUL budget, the under-field length rule, and to prefer
+        # main vertices as destinations; remaining route/key choices
+        # are soft objective tie-breakers.
+        #
+        strategy = getattr(self.plan, 'field_strategy', 'maximize')
+        start_vertices = getattr(fielder, 'start_vertices', None)
+        main_vertices = []
+        if start_vertices:
+            if strategy == 'single':
+                main_vertices = [start_vertices[0]]
+            elif strategy == 'dual':
+                main_vertices = [start_vertices[1], start_vertices[2]]
+            elif strategy == 'triple':
+                main_vertices = list(start_vertices)
+        ok, reason = orient_links(
+            graph, self.plan.portals_gno, self.plan.portals_dists,
+            under_field_limit=getattr(self.plan, 'under_field_limit', None),
+            max_sbul=getattr(self.plan, 'max_sbul', None),
+            main_vertices=main_vertices,
+            key_count=[int(p.get('keys', 0)) for p in self.plan.portals],
+            zone_of=getattr(self.plan, 'zone_of', None),
+            zone_strict=getattr(self.plan, 'zone_strict', None))
+        if not ok:
+            graph.ap = -1
+            graph.length = np.inf
+            graph.max_keys = np.inf
+            graph.graph['_reject'] = reason
+            return graph
+        #
+        # Link directions changed: reassign fields and dependencies.
+        #
+        reset(graph)
         #
         # Determine the maximum number of keys needed for any portal
         #

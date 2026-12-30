@@ -68,6 +68,11 @@ class Fielder:
         self.max_depth = max_depth
         self.start_triple = start_triple
         self.pinned_start = bool(pinned_start)
+        # Ordered vertices of the successful outermost starting field.
+        # single/dual/triple use their positional meaning for link
+        # orientation (v0 = single vertex; v1/v2 = dual pair; all three
+        # for triple).  None until fielding succeeds.
+        self.start_vertices = None
         self.zone_of = dict(zone_of) if zone_of else {}
         self.existing_edges = set(existing_edges or ())
         #
@@ -196,7 +201,12 @@ class Fielder:
             #
             # Build initial field from the candidate portals
             #
-            vertices = np.random.permutation(triple)
+            if self.pinned_start and first:
+                # Keep the caller's positional order for the fixed start
+                # triangle; single/dual/triple directions depend on it.
+                vertices = np.asarray([int(v) for v in triple], dtype=int)
+            else:
+                vertices = np.random.permutation(triple)
             fld = Field(vertices, exterior=True,
                         zone_of=self.zone_of,
                         existing_edges=self.existing_edges)
@@ -254,6 +264,8 @@ class Fielder:
             #
             # This field and the neighbors succeeded
             #
+            if first:
+                self.start_vertices = [int(v) for v in vertices]
             self.graph.firstgen_fields.append(fld)
             return True
         #
