@@ -50,7 +50,7 @@ from .maxfield.maxfield import (PortalParseError, __version__,
 from .planbuild import (_merge_zones, _parse_existing_links,
                         _parse_start_vertices, _parse_zones)
 
-SERVER_VERSION = '1.7.35'
+SERVER_VERSION = '1.7.36'
 
 MAX_PORTALS_TEXT = 1_000_000
 
@@ -713,7 +713,7 @@ def create_app(project_root=None):
     def index():
         index_path = static_dir / 'index.html'
         if not index_path.exists():
-            raise HTTPException(500, 'frontend not installed')
+            raise HTTPException(500, '前端资源文件不存在')
         return FileResponse(str(index_path), media_type='text/html')
 
     if static_dir.is_dir():

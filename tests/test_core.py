@@ -639,8 +639,8 @@ class PlanBuildTest(unittest.TestCase):
                       pool=FakePool(),
                       progress=lambda frac, msg: events.append((frac, msg)))
         messages = [msg for _frac, msg in events]
-        self.assertIn('generating field plans (16/20)', messages)
-        self.assertIn('generating field plans (20/20)', messages)
+        self.assertIn('正在生成 field 方案（16/20）', messages)
+        self.assertIn('正在生成 field 方案（20/20）', messages)
         self.assertNotIn('generating fields ~', ' '.join(messages))
         # reported fractions map to the global iteration count (16 / 20 * 0.4)
         self.assertTrue(any(abs(frac - 0.32) < 1e-9 for frac, _ in events))
@@ -1804,7 +1804,7 @@ class MultiSolutionTest(unittest.TestCase):
 
     def test_run_multi_progress_reports_candidate_not_solution(self):
         # Requesting 2 solutions allows up to 4 candidate attempts. Progress
-        # must say "candidate i/4", not "方案 i" (which looked like solution 4).
+        # must say "候选方案 i/4", not "方案 i" (which looked like solution 4).
         from server import planbuild
         progress = []
         calls = []
@@ -1832,12 +1832,12 @@ class MultiSolutionTest(unittest.TestCase):
         self.assertEqual(len(result['solutions']), 2)
         self.assertEqual(len(calls), 2)
         msgs = [msg for _frac, msg in progress]
-        self.assertIn('candidate 1/4 (target 2 solutions, found 0/2) · '
+        self.assertIn('候选方案 1/4（目标 2 个方案，已找到 0/2） · '
                       'generating field plans (500/1000)', msgs)
-        self.assertIn('candidate 2/4 (target 2 solutions, found 1/2) · '
+        self.assertIn('候选方案 2/4（目标 2 个方案，已找到 1/2） · '
                       'generating field plans (500/1000)', msgs)
-        self.assertIn('solutions ready (2/2)', msgs)
-        self.assertTrue(all('方案 ' not in m for m in msgs))
+        self.assertIn('方案已就绪（2/2）', msgs)
+        self.assertTrue(all('candidate' not in m for m in msgs))
 
     def test_dedupe_keeps_same_portal_set_with_different_structure(self):
         from server.planbuild import _dedupe_solutions, _solution_plan_signature

@@ -84,7 +84,7 @@ def run_job(jobdir, pool=None):
         target=_heartbeat, name='maxfield-heartbeat', daemon=True)
     beat_thread.start()
 
-    status = {'ok': False, 'error': 'unknown error'}
+    status = {'ok': False, 'error': '未知错误'}
     try:
         result = planbuild.run_multi(
             request['portals'],
@@ -99,7 +99,7 @@ def run_job(jobdir, pool=None):
             'stats': result['stats'],
             'warnings': result['warnings'],
         }
-        progress(1.0, 'done')
+        progress(1.0, '完成')
     except Exception as err:  # noqa: BLE001 - report everything
         traceback.print_exc()
         status = {

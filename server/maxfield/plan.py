@@ -123,21 +123,21 @@ class Plan:
                     or not isinstance(max_sbul, (int, float))
                     or float(max_sbul) != int(max_sbul)):
                 raise ValueError(
-                    "max_sbul must be a non-negative integer or None.")
+                    "可使用 SBUL 必须是非负整数或留空。")
             max_sbul = int(max_sbul)
             if max_sbul < 0:
                 raise ValueError(
-                    "max_sbul must be a non-negative integer or None.")
+                    "可使用 SBUL 必须是非负整数或留空。")
         self.max_sbul = max_sbul
         #
         # Basic validation
         #
         if len(portals) < 3:
             raise ValueError(
-                "At least three portals are required to build fields; "
-                "the portal list contains {0}.".format(len(portals)))
+                "至少需要 3 个 portal 才能生成 field；当前 portal 列表只有 {0} 个。"
+                .format(len(portals)))
         if num_agents < 1:
-            raise ValueError("num_agents must be at least 1.")
+            raise ValueError("探员数量至少为 1。")
         #
         # Storage for agent link assignments and total build time.
         #
@@ -242,8 +242,8 @@ class Plan:
                     pass
 
         if num_field_iterations < 1:
-            raise ValueError("num_field_iterations must be at least 1.")
-        report(0.0, "generating field plans")
+            raise ValueError("迭代次数至少为 1。")
+        report(0.0, "正在生成 field 方案")
         #
         # Generate many field plans using a Generator
         #
@@ -278,7 +278,7 @@ class Plan:
                     done_now = min(num_field_iterations,
                                    base + int(round(frac * n)))
                     report(0.4 * done_now / num_field_iterations,
-                           "generating field plans ({0}/{1})".format(
+                           "正在生成 field 方案（{0}/{1}）".format(
                                done_now, num_field_iterations))
 
                 chunk_results = pool.run_batch(
@@ -324,7 +324,7 @@ class Plan:
                     best_ap = result.ap
                     best_at = i + 1
                 report(0.4 * (i + 1) / num_field_iterations,
-                       "generating field plans ({0}/{1})".format(
+                       "正在生成 field 方案（{0}/{1}）".format(
                            i + 1, num_field_iterations))
                 if ((i + 1) - best_at > patience and
                         (i + 1) >= patience):
@@ -367,7 +367,7 @@ class Plan:
                         best_ap = result.ap
                         best_at = done
                     report(0.4 * done / num_field_iterations,
-                           "generating field plans ({0}/{1})".format(
+                           "正在生成 field 方案（{0}/{1}）".format(
                                done, num_field_iterations))
                     if done - best_at > patience and done >= patience:
                         report(0.4 * done / num_field_iterations,
@@ -404,32 +404,24 @@ class Plan:
             hint = ''
             if existing_conflict:
                 hint = (
-                    " Every attempt produced new links crossing an existing "
-                    "link (existing links are treated as fixed). Remove or "
-                    "redraw existing links that cut across the portal set, "
-                    "or use a portal set compatible with them.")
+                    " 每次尝试生成的新 link 都会与已有 link 交叉（已有 link 视为固定）。"
+                    "请删除或重画穿过 portal 集合的已有 link，或使用与之兼容的 portal 集合。")
             if under_field_too_long:
                 hint += (
-                    " Some attempts were discarded because a link whose "
-                    "origin is under a field exceeded the under-field link "
-                    "limit ({0:g} m). Links not under any field are not "
-                    "limited; add more portals inside the area or raise "
-                    "the under-field limit.".format(
+                    " 部分尝试被淘汰：起点位于 field 下方的 link 超过了 Field 下 Link 长度"
+                    "上限（{0:g} m）。不在任何 field 下方的 link 不受该限制；可在区域内增加"
+                    "更多 portal，或提高该上限。".format(
                         self.under_field_limit or 0))
             if sbul_limited:
                 hint += (
-                    " Some attempts were discarded because the plan needed "
-                    "more SBUL than the usable-SBUL limit ({0}). Raise the "
-                    "usable-SBUL limit or reduce the portal/link count."
+                    " 部分尝试被淘汰：方案所需的 SBUL 数量超过可使用 SBUL 上限（{0}）。"
+                    "请提高可使用 SBUL 上限，或减少 portal/link 数量。"
                     .format(self.max_sbul if self.max_sbul is not None
                             else 0))
             raise RuntimeError(
-                "Unable to generate any valid fielding plan from this "
-                "portal set after {0} iterations. The portals may be "
-                "too collinear/duplicated, or they may all be on the "
-                "convex hull with no interior portals; a pinned start "
-                "triangle may also be rejected because its links cross "
-                "(Ingress does not allow crossing links).{1}".format(
+                "经过 {0} 次迭代仍无法从该 portal 集合生成任何有效方案。portal 可能过于"
+                "共线或重复，或者全部位于凸包上而没有内部 portal；指定起始三角形也可能因"
+                "link 交叉而被淘汰（Ingress 不允许 link 交叉）。{1}".format(
                     num_field_iterations, hint))
         if failed and self.verbose:
             print("Discarded {0} of {1} generated plans (dead ends).".
@@ -453,7 +445,7 @@ class Plan:
                                               result.length,   # min
                                               result.max_keys))# min
         self.graph = best[0]
-        report(0.4, "best field plan selected")
+        report(0.4, "已选定最佳 field 方案")
         self.num_failed_plans = len(failed)
         print("==============================")
         print("Maxfield Plan Results:")
@@ -505,7 +497,7 @@ class Plan:
                 except Exception:
                     pass
 
-        report(0.80, "optimizing agent routes")
+        report(0.80, "正在优化探员路线")
         #
         # Initialize router
         #
@@ -520,7 +512,7 @@ class Plan:
             print("Optimizing agent link assignments.")
             start = time.time()
         assignments = router.route_agents()
-        report(0.92, "agent routes optimized")
+        report(0.92, "探员路线优化完成")
         if self.verbose:
             print("Route optimization runtime: {0:.1f} seconds".
                   format(time.time()-start))

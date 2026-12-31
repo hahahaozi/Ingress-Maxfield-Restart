@@ -1766,7 +1766,7 @@ def run(portals_text, params, progress=None, outdir=None,
             except Exception:
                 pass
 
-    report(0.02, 'parsing portal list')
+    report(0.02, '正在解析 portal 列表')
     _mode = params.get('mode', 'maximize')
     _iter_desc = ('n/a (bamboo geometric)'
                   if _mode == 'bamboo'
@@ -1780,8 +1780,8 @@ def run(portals_text, params, progress=None, outdir=None,
     warnings.extend(parse_warnings)
     if len(portals) < 3:
         raise ValueError(
-            'At least three portals are required to build fields; '
-            'the portal list contains {0}.'.format(len(portals)))
+            '至少需要 3 个 portal 才能生成 field；当前 portal 列表只有 {0} 个。'
+            .format(len(portals)))
     existing_links = _parse_existing_links(
         params.get('existing_links'), portals)
     if existing_links:
@@ -1796,8 +1796,8 @@ def run(portals_text, params, progress=None, outdir=None,
     dupes = sorted({name for name in names if names.count(name) > 1})
     if dupes:
         warnings.append(
-            'Duplicate portal names (they remain separate portals): '
-            + ', '.join(dupes))
+            '存在重名 portal（仍按独立 portal 处理）：'
+            + '、'.join(dupes))
     #
     # Optional zone constraints: "允许串区" (soft, same-zone preferred)
     # and "禁止串区" (soft: construction order should avoid crossing).
@@ -1827,7 +1827,7 @@ def run(portals_text, params, progress=None, outdir=None,
     mode = str(params.get('mode', 'maximize'))
     if mode not in ('maximize', 'single', 'sector', 'dual', 'triple',
                     'bamboo'):
-        raise ValueError('Unknown generation mode: {0}'.format(mode))
+        raise ValueError('未知的生成模式：{0}'.format(mode))
     #
     # Optional explicit starting triangle ("指定顶点"): single/dual/triple
     # allow 1-3 names and auto-complete the triangle from nearby portals;
@@ -1862,7 +1862,7 @@ def run(portals_text, params, progress=None, outdir=None,
     # Plan & optimise
     #
     strategy = mode
-    report(0.05, 'initialising plan')
+    report(0.05, '正在初始化方案')
     plan = Plan(portals,
                 num_agents=int(params.get('num_agents', 1)),
                 verbose=False,
@@ -1915,7 +1915,7 @@ def run(portals_text, params, progress=None, outdir=None,
                     '竹笋层数必须是 3 到 7 之间的整数，或 max（最大）。')
             if not 3 <= layers <= 7:
                 raise ValueError('竹笋层数必须在 3 到 7 之间（或 max）。')
-        report(0.08, 'building bamboo (homogeneous fields)')
+        report(0.08, '正在生成竹笋方案（均匀多重 field）')
         t_bam = time.time()
         # 勾选「无时间上限」时，不只是外层 JobManager 不杀任务，竹笋几何
         # 求解器的内部预算也要一并解除，否则 551 Po / 7 层仍会在 120s 处
@@ -2084,7 +2084,7 @@ def run(portals_text, params, progress=None, outdir=None,
             print('[plan] agent routes done in {0:.1f}s'.format(
                 time.time() - t_route), flush=True)
     under_field_limit = under_limit
-    report(0.96, 'validating plan')
+    report(0.96, '正在校验方案')
     result = to_dict(plan, warnings, params, started_at,
                      time.time() - start,
                      under_field_limit=under_field_limit,
@@ -2113,7 +2113,7 @@ def run(portals_text, params, progress=None, outdir=None,
     # Optional output files
     #
     if outdir is not None:
-        report(0.96, 'writing output files')
+        report(0.96, '正在写出输出文件')
         try:
             file_errors = write_output_files(
                 plan, outdir,
@@ -2122,10 +2122,10 @@ def run(portals_text, params, progress=None, outdir=None,
                 want_step_plots=bool(params.get('step_plots', False)))
             for name, err in file_errors:
                 result['warnings'].append(
-                    'Unable to generate {0}: {1}'.format(name, err))
+                    '无法生成 {0}：{1}'.format(name, err))
         except Exception as err:
             result['warnings'].append(
-                'Unable to write output files: {0}'.format(err))
+                '无法写出输出文件：{0}'.format(err))
     return result
 
 
@@ -2282,7 +2282,7 @@ def run_multi(portals_text, params, progress=None, outdir=None,
                     f = 0.0
                 found = min(len(seen_signatures), count)
                 report((attempt + f) / float(max_attempts),
-                       'candidate {0}/{1} (target {2} solutions, found {3}/{2})'
+                       '候选方案 {0}/{1}（目标 {2} 个方案，已找到 {3}/{2}）'
                        ' · {4}'.format(attempt + 1, max_attempts, count,
                                       found, msg))
 
@@ -2371,5 +2371,5 @@ def run_multi(portals_text, params, progress=None, outdir=None,
             '可在右上方「方案」切换查看。'
             .format(len(selected), count)
         ]
-    report(1.0, 'solutions ready ({0}/{1})'.format(len(selected), count))
+    report(1.0, '方案已就绪（{0}/{1}）'.format(len(selected), count))
     return parent

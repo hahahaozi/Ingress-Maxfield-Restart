@@ -113,13 +113,13 @@ class IterPool:
         deadline = time.time() + max(5.0, float(timeout))
         while len(received) < total:
             if time.time() > deadline:
-                raise RuntimeError('iteration pool timed out')
+                raise RuntimeError('迭代进程池超时')
             for w in range(workers):
                 if self._procs[w].is_alive():
                     continue
                 if respawns[w] >= max_respawns:
                     raise RuntimeError(
-                        'iteration pool worker died {0} times'.format(
+                        '迭代进程池的 worker 已异常退出 {0} 次'.format(
                             respawns[w]))
                 respawns[w] += 1
                 self._spawn_worker(w)
@@ -143,10 +143,10 @@ class IterPool:
             results.append(fields)
             if report is not None:
                 report(len(received) / float(total),
-                       'generating fields ~{0}/{1}'
+                       '正在生成 field ~{0}/{1}'
                        .format(len(received), total))
         if errors:
-            raise RuntimeError('iteration failed: {0}'.format(errors[0]))
+            raise RuntimeError('迭代失败：{0}'.format(errors[0]))
         return results
 
     def close(self):

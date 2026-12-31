@@ -81,7 +81,7 @@ class Job:
         self.request = request
         self.state = 'queued'
         self.progress = 0.0
-        self.message = 'queued'
+        self.message = '排队中'
         self.stats = None
         self.warnings = []
         self.error = None
@@ -209,7 +209,7 @@ class JobManager:
                 # A job that was running when the server stopped can
                 # never finish; mark it failed instead of hanging.
                 job.state = 'failed'
-                job.error = 'server restarted while this job was running'
+                job.error = '服务器在任务运行期间重启，任务已被中断'
             job.message = status.get('message', job.state)
             job.stats = status.get('stats')
             job.warnings = status.get('warnings') or []
@@ -263,8 +263,7 @@ class JobManager:
                        if job.state in ('queued', 'running')]
             if len(pending) >= max(4, self.max_workers * 2):
                 raise RuntimeError(
-                    'too many queued jobs; please wait for the current '
-                    'ones to finish')
+                    '排队任务过多，请等待当前任务完成后再试')
             job_id = _new_job_id()
             jobdir = self._job_dir(job_id)
             while job_id in self.jobs or jobdir.exists():
@@ -286,9 +285,9 @@ class JobManager:
             self._run_inner(job)
         except Exception as err:  # noqa: BLE001 - last line of defence
             self._update(job, state='failed', finished_at=_now(),
-                         error='worker driver crashed: {0}'.format(err),
+                         error='任务驱动异常崩溃：{0}'.format(err),
                          traceback=traceback.format_exc(),
-                         message='failed')
+                         message='失败')
 
     # ------------------------------------------------------------------
     # warm worker daemons (goals "persistent worker pool")
@@ -361,7 +360,7 @@ class JobManager:
 
     def _run_inner(self, job):
         self._update(job, state='running', started_at=_now(),
-                     message='starting worker', progress=0.01)
+                     message='正在启动计算进程', progress=0.01)
         daemon = self._acquire_daemon()
         if daemon is None:
             return self._run_spawn_job(job)
@@ -371,8 +370,8 @@ class JobManager:
         except OSError as err:
             daemon.kill()
             self._update(job, state='failed', finished_at=_now(),
-                         error='could not reach worker pool: {0}'.
-                         format(err), message='failed')
+                         error='无法连接计算进程池：{0}'.
+                         format(err), message='失败')
             return
         timeout_timer = None
         if job.timeout > 0:
@@ -419,17 +418,17 @@ class JobManager:
             daemon.kill()
         if job.cancel_requested:
             self._update(job, state='canceled', finished_at=_now(),
-                         error='canceled by user', message='canceled')
+                         error='已由用户取消', message='已取消')
             return
         if job.kill_reason == 'timeout':
             self._update(job, state='failed', finished_at=_now(),
-                         error='job exceeded the time limit ({0:.0f} s)'.
-                         format(job.timeout), message='timeout')
+                         error='任务超过时间上限（{0:.0f} 秒）'.
+                         format(job.timeout), message='超时')
             return
         if not finished:
             self._update(job, state='failed', finished_at=_now(),
-                         error='worker exited unexpectedly (pool crashed?)',
-                         message='failed')
+                         error='计算进程意外退出（进程池可能已崩溃）',
+                         message='失败')
             return
         status = None
         status_path = job.dir / 'worker_status.json'
@@ -441,23 +440,23 @@ class JobManager:
                 status = None
         if status is None:
             self._update(job, state='failed', finished_at=_now(),
-                         error='worker wrote no status', message='failed')
+                         error='计算进程未写入状态文件', message='失败')
             return
         if status.get('ok'):
             self._update(job, state='done', finished_at=_now(),
-                         progress=1.0, message='done',
+                         progress=1.0, message='完成',
                          stats=status.get('stats'),
                          warnings=status.get('warnings') or [])
         else:
             self._update(job, state='failed', finished_at=_now(),
-                         error=status.get('error') or 'unknown error',
+                         error=status.get('error') or '未知错误',
                          traceback=status.get('traceback'),
-                         message='failed')
+                         message='失败')
 
     def _run_spawn_job(self, job):
         """Fallback: one isolated worker subprocess for this job."""
         self._update(job, state='running', started_at=_now(),
-                     message='starting worker', progress=0.01)
+                     message='正在启动计算进程', progress=0.01)
         env = os.environ.copy()
         env['PYTHONUTF8'] = '1'
         env['PYTHONUNBUFFERED'] = '1'
@@ -473,7 +472,8 @@ class JobManager:
                                if os.name == 'nt' else 0))
         except OSError as err:
             self._update(job, state='failed', finished_at=_now(),
-                         error='could not start worker: {0}'.format(err))
+                         error='无法启动计算进程：{0}'.format(err),
+                         message='失败')
             return
         job.proc = proc
         timeout_timer = None
@@ -511,14 +511,14 @@ class JobManager:
             returncode = proc.wait()
         if job.cancel_requested:
             self._update(job, state='canceled', finished_at=_now(),
-                         error='canceled by user',
-                         message='canceled')
+                         error='已由用户取消',
+                         message='已取消')
             return
         if job.kill_reason == 'timeout':
             self._update(job, state='failed', finished_at=_now(),
-                         error='job exceeded the time limit ({0:.0f} s)'.
+                         error='任务超过时间上限（{0:.0f} 秒）'.
                          format(job.timeout),
-                         message='timeout')
+                         message='超时')
             return
         status = None
         status_path = job.dir / 'worker_status.json'
@@ -531,20 +531,20 @@ class JobManager:
         if status is None:
             self._update(
                 job, state='failed', finished_at=_now(),
-                error='worker exited with code {0} and wrote no status'.
+                error='计算进程退出码为 {0}，且未写入状态文件'.
                 format(returncode),
-                message='failed')
+                message='失败')
             return
         if status.get('ok'):
             self._update(job, state='done', finished_at=_now(),
-                         progress=1.0, message='done',
+                         progress=1.0, message='完成',
                          stats=status.get('stats'),
                          warnings=status.get('warnings') or [])
         else:
             self._update(job, state='failed', finished_at=_now(),
-                         error=status.get('error') or 'unknown error',
+                         error=status.get('error') or '未知错误',
                          traceback=status.get('traceback'),
-                         message='failed')
+                         message='失败')
 
     def _kill(self, job, reason):
         with job.lock:
