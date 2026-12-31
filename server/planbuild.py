@@ -286,6 +286,29 @@ def _start_triple_candidates(portals, start_sel, mode, limit=12):
     return cands[:limit]
 
 
+def _specified_off_hull_warning(portals, start_sel, hull):
+    """Explain why a user-specified start vertex cannot be used.
+
+    The outermost field triangle must contain every portal, so all of its
+    vertices must lie on the convex hull of the portal set.  Returns None
+    if every specified vertex is on the hull.
+    """
+    hull = [int(g) for g in hull]
+    hull_set = set(hull)
+    off = [int(g) for g in start_sel['specified'] if int(g) not in hull_set]
+    if not off:
+        return None
+    names = '、'.join(portals[g]['name'] for g in off)
+    hull_names = '、'.join(portals[g]['name'] for g in hull[:10])
+    more = ' 等' if len(hull) > 10 else ''
+    return (
+        '指定顶点「{0}」不在 portal 集合的凸包（最外层边界）上，'
+        '无法作为最外层起始三角形的顶点（单/双/三顶点模式的主顶点'
+        '必须在凸包上）；本次已自动改用其它起始顶点。'
+        '可选凸包 portal：{1}{2}。'
+        .format(names, hull_names, more))
+
+
 def _norm_name(name):
     return ''.join(ch for ch in str(name).lower()
                    if ch not in ' \u3000,，、;；')
@@ -1956,10 +1979,15 @@ def run(portals_text, params, progress=None, outdir=None,
                     '产生交叉 link（Ingress 不允许），已自动改用其它起始三角形。'
                     '如需使用指定顶点，请更换顶点组合。')
             else:
-                warnings.append(
-                    '指定顶点无法作为起始三角形（已尝试附近 {0} 种组合），'
-                    '本次改为自动选取顶点；建议更换顶点或模式。'
-                    .format(len(_start_triple_candidates(portals, start_sel, mode))))
+                hull_warning = _specified_off_hull_warning(
+                    portals, start_sel, plan.perim_portals)
+                if hull_warning:
+                    warnings.append(hull_warning)
+                else:
+                    warnings.append(
+                        '指定顶点无法作为起始三角形（已尝试附近 {0} 种组合），'
+                        '本次改为自动选取顶点；建议更换顶点或模式。'
+                        .format(len(_start_triple_candidates(portals, start_sel, mode))))
             plan.pinned_start = False
         else:
             plan.field_start = [int(g) for g in chosen]

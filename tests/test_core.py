@@ -28,7 +28,7 @@ if ROOT not in sys.path:
 from server import csvimport, llm  # noqa: E402
 from server.maxfield.maxfield import (  # noqa: E402
     PortalParseError, parse_portal_text, read_portal_file)
-from server.planbuild import run, _parse_start_vertices  # noqa: E402
+from server.planbuild import run, _parse_start_vertices, _specified_off_hull_warning  # noqa: E402
 
 EXAMPLE = os.path.join(ROOT, 'examples', 'example_portals.txt')
 
@@ -1356,6 +1356,14 @@ class StartVerticesParseTest(unittest.TestCase):
         self.assertEqual(len(got['added']), 2)
         with self.assertRaises(ValueError):
             _parse_start_vertices('冬季花架, 五大连池', self.PORTALS, 'single')
+
+    def test_off_hull_start_vertex_warning(self):
+        sel = _parse_start_vertices('山译阅海苑·南门', self.PORTALS, 'single')
+        msg = _specified_off_hull_warning(self.PORTALS, sel, [0, 1, 2])
+        self.assertIn('不在 portal 集合的凸包', msg)
+        self.assertIn('山译阅海苑·南门', msg)
+        self.assertIsNone(_specified_off_hull_warning(
+            self.PORTALS, sel, [0, 1, 2, 3]))
 
     def test_dual_mode_takes_one_or_two(self):
         one = _parse_start_vertices('冬季花架', self.PORTALS, 'dual')
