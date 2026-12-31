@@ -96,6 +96,7 @@
   const MODE_LABELS = {
     maximize: '当前定位最大化',
     single: '单顶点多重',
+    sector: '扇区多重（单锚点）',
     dual: '双顶点多重',
     triple: '三顶点多重',
     bamboo: '竹笋',
@@ -4161,10 +4162,10 @@
       showError('步行配速需在 5–60 分钟/公里之间');
       return;
     }
-    // 指定顶点的数量按模式校验（单顶点 1、双顶点 1–2、三顶点 1–3、最大化/竹笋 3）。
+    // 指定顶点的数量按模式校验（单顶点/扇区 1、双顶点 1–2、三顶点 1–3、最大化/竹笋 3）。
     const svCount = countStartVertexNames(params.start_vertices, parsed.portals);
-    const svLimits = { single: [1, 1], dual: [1, 2], triple: [1, 3], bamboo: [3, 3], maximize: [3, 3] };
-    const svLabel = { single: '单顶点多重', dual: '双顶点多重', triple: '三顶点多重', bamboo: '竹笋', maximize: '最大化模式' };
+    const svLimits = { single: [1, 1], sector: [1, 1], dual: [1, 2], triple: [1, 3], bamboo: [3, 3], maximize: [3, 3] };
+    const svLabel = { single: '单顶点多重', sector: '扇区多重（单锚点）', dual: '双顶点多重', triple: '三顶点多重', bamboo: '竹笋', maximize: '最大化模式' };
     if (svCount) {
       const lim = svLimits[params.mode] || [3, 3];
       if (svCount < lim[0] || svCount > lim[1]) {

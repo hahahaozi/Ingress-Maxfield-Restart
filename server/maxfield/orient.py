@@ -56,7 +56,8 @@ def _free_new_capacity(existing_out):
     return max(0, boundary - existing_out)
 
 
-def _first_cover_orders(graph, ordered_links, portals_gno, limit):
+def _first_cover_orders(graph, ordered_links, portals_gno, limit,
+                        all_links=False):
     """Earliest link order at which each portal is strictly under a field.
 
     Only portals that are endpoints of a link longer than ``limit`` need
@@ -68,7 +69,7 @@ def _first_cover_orders(graph, ordered_links, portals_gno, limit):
         u, v = int(link[0]), int(link[1])
         # Distance is checked by the caller; use lengths stored by the
         # caller via a helper attribute on the edge if present.
-        if graph.edges[link].get('_orient_long'):
+        if all_links or graph.edges[link].get('_orient_long'):
             long_links.append(link)
             wanted.add(u)
             wanted.add(v)
@@ -119,16 +120,17 @@ def _first_cover_orders(graph, ordered_links, portals_gno, limit):
 
 
 def _build_options(graph, ordered_links, portals_gno, portals_dists,
-                   under_limit):
+                   under_limit, all_links=False):
     """Allowed (origin, destination) pairs for each non-existing link."""
     limit = float(under_limit) if under_limit else 0.0
-    if limit > 0:
+    if limit > 0 or all_links:
         for link in ordered_links:
             u, v = int(link[0]), int(link[1])
-            graph.edges[link]['_orient_long'] = (
-                int(portals_dists[u, v]) > limit + 1e-6)
+            graph.edges[link]['_orient_long'] = bool(
+                all_links or int(portals_dists[u, v]) > limit + 1e-6)
         first_cover, wanted = _first_cover_orders(
-            graph, ordered_links, portals_gno, limit)
+            graph, ordered_links, portals_gno, limit,
+            all_links=all_links)
     else:
         first_cover, wanted = {}, set()
         for link in ordered_links:
@@ -142,7 +144,8 @@ def _build_options(graph, ordered_links, portals_gno, portals_dists,
         length = int(portals_dists[u, v])
 
         def allowed(portal):
-            if not limit or length <= limit + 1e-6:
+            if (not all_links and
+                    (not limit or length <= limit + 1e-6)):
                 return True
             return first_cover.get(portal, float('inf')) >= order
 
@@ -367,7 +370,7 @@ def _orient_local_search(origins, dests, options, existing_out,
 
 def orient_links(graph, portals_gno, portals_dists, under_field_limit=None,
                  max_sbul=None, main_vertices=(), key_count=None,
-                 zone_of=None, zone_strict=None):
+                 zone_of=None, zone_strict=None, avoid_under_field=False):
     """Choose link directions in-place.
 
     Returns ``(True, None)`` on success or ``(False, reason)`` with
@@ -390,7 +393,8 @@ def orient_links(graph, portals_gno, portals_dists, under_field_limit=None,
     if max_sbul is not None and base_sbul > int(max_sbul):
         return False, 'sbul_limit'
     options = _build_options(
-        graph, new_links, portals_gno, portals_dists, under_field_limit)
+        graph, new_links, portals_gno, portals_dists, under_field_limit,
+        all_links=avoid_under_field)
     if options is None:
         return False, 'under_field_too_long'
 

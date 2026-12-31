@@ -75,8 +75,10 @@ class Plan:
           field_strategy :: string
             Splitter selection strategy for multi-layer generation:
             "maximize" (default, classical Maxfield random search),
-            "single" (single-vertex multi-layer), "dual" (dual-vertex
-            multi-layer), "triple" (centroid-balanced nesting).
+            "single" (single-vertex multi-layer), "sector" (fan sectors
+            over the convex hull sharing one anchor portal),
+            "dual" (dual-vertex multi-layer), "triple" (centroid-balanced
+            nesting).
           field_max_depth :: integer or None
             Maximum nesting depth (number of layers) for the
             multi-layer strategies. None means unlimited.

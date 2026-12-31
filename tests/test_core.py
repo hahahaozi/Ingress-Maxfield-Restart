@@ -1357,6 +1357,47 @@ class StartVerticesParseTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             _parse_start_vertices('冬季花架, 五大连池', self.PORTALS, 'single')
 
+    def test_sector_mode_takes_exactly_one_anchor(self):
+        got = _parse_start_vertices('山译阅海苑·南门', self.PORTALS, 'sector')
+        self.assertEqual(got['specified'], [3])
+        self.assertIsNone(got['triple'])
+        self.assertEqual(got['added'], [])
+        with self.assertRaises(ValueError):
+            _parse_start_vertices('冬季花架, 五大连池', self.PORTALS, 'sector')
+
+    def test_sector_mode_generates_fan_sectors_around_anchor(self):
+        from server.app import GEN_MODES
+        from server.maxfield.generator import Generator
+        from server.maxfield.plan import Plan
+        from server.maxfield.validate import validate_plan
+
+        self.assertIn('sector', GEN_MODES)
+        portals = []
+        for iy in range(5):
+            for ix in range(5):
+                portals.append({
+                    'name': 'P{0}_{1}'.format(ix, iy),
+                    'lon': 121.50 + ix * 0.003,
+                    'lat': 25.00 + iy * 0.003,
+                    'keys': 0,
+                    'sbul': False,
+                })
+        anchor = 12  # centre portal of the 5x5 grid
+        plan = Plan(
+            portals, field_strategy='sector', field_max_depth=3,
+            field_start=[anchor], under_field_limit=2000, max_sbul=None)
+        plan.pinned_start = True
+        graph = Generator(plan).generate(0)
+        self.assertGreaterEqual(graph.ap, 0, graph.graph.get('_reject'))
+        roots = list(graph.firstgen_fields)
+        self.assertGreaterEqual(len(roots), 8)
+        for fld in roots:
+            self.assertIn(anchor, fld.vertices)
+        validation = validate_plan(
+            graph, plan.portals_gno, plan.portals_dists, under_field_limit=2000)
+        self.assertEqual(validation['violations'], [])
+        self.assertEqual(validation['crossings'], [])
+
     def test_off_hull_start_vertex_warning(self):
         sel = _parse_start_vertices('山译阅海苑·南门', self.PORTALS, 'single')
         msg = _specified_off_hull_warning(self.PORTALS, sel, [0, 1, 2])

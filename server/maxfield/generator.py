@@ -28,6 +28,7 @@ January 2020 - A complete re-write of original Ingress Maxfield.
 import copy
 import numpy as np
 from .fielder import Fielder
+from .sector import SectorFielder
 from .reorder import reorder_links_origin
 from .reorder import reorder_links_depends
 from .reorder import get_path_length
@@ -212,17 +213,24 @@ class Generator:
         #
         # Initialize fielder
         #
-        fielder = Fielder(graph, self.plan.portals_gno,
-                          strategy=getattr(self.plan, 'field_strategy',
-                                           'maximize'),
-                          max_depth=getattr(self.plan, 'field_max_depth',
-                                            None),
-                          start_triple=getattr(self.plan, 'field_start',
-                                               None),
-                          pinned_start=getattr(self.plan, 'pinned_start',
-                                               False),
-                          zone_of=_zone_by_portal(self.plan),
-                          existing_edges=existing_edges)
+        strategy = getattr(self.plan, 'field_strategy', 'maximize')
+        if strategy == 'sector':
+            fielder = SectorFielder(
+                graph, self.plan.portals_gno,
+                max_depth=getattr(self.plan, 'field_max_depth', None),
+                start_triple=getattr(self.plan, 'field_start', None),
+                pinned_start=getattr(self.plan, 'pinned_start', False),
+                zone_of=_zone_by_portal(self.plan),
+                existing_edges=existing_edges)
+        else:
+            fielder = Fielder(
+                graph, self.plan.portals_gno,
+                strategy=strategy,
+                max_depth=getattr(self.plan, 'field_max_depth', None),
+                start_triple=getattr(self.plan, 'field_start', None),
+                pinned_start=getattr(self.plan, 'pinned_start', False),
+                zone_of=_zone_by_portal(self.plan),
+                existing_edges=existing_edges)
         #
         # Attempt to generate fields to fill the graph
         #
@@ -297,6 +305,8 @@ class Generator:
         if start_vertices:
             if strategy == 'single':
                 main_vertices = [start_vertices[0]]
+            elif strategy == 'sector':
+                main_vertices = [start_vertices[0]]
             elif strategy == 'dual':
                 main_vertices = [start_vertices[1], start_vertices[2]]
             elif strategy == 'triple':
@@ -308,7 +318,8 @@ class Generator:
             main_vertices=main_vertices,
             key_count=[int(p.get('keys', 0)) for p in self.plan.portals],
             zone_of=getattr(self.plan, 'zone_of', None),
-            zone_strict=getattr(self.plan, 'zone_strict', None))
+            zone_strict=getattr(self.plan, 'zone_strict', None),
+            avoid_under_field=(strategy == 'sector'))
         if not ok:
             graph.ap = -1
             graph.length = np.inf

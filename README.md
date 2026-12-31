@@ -275,12 +275,12 @@ docker run -d -p 8000:8000 -v maxfield-data:/app/data ingress-maxfield
   "max_route_solutions": 1000,   // 路由搜索解数
   "max_route_runtime": 60,       // 路由搜索时限（秒）
   "under_field_limit": 2000,     // Field 下 link 长度上限（米，仅起点在 field 内的 link 生效；0=关闭限制）
-  "mode": "maximize",            // maximize / single / dual / triple / bamboo
+  "mode": "maximize",            // maximize / single / sector / dual / triple / bamboo
   "layers": 3,                   // 仅 bamboo：竹笋层数 3–7 或 "max"
   "bamboo_time_limit": 120,      // 仅 bamboo：几何求解时限（秒）；0 = 不设时间上限
   "zones_text": "",              // 可选「允许串区」：每行「区域名: portal 名, …」（软偏好，允许跨区）
   "zones_blocked_text": "",      // 可选「禁止串区」：每行「区域名: portal 名, …」（软提醒：施工顺序跨区计数）
-  "start_vertices": "",          // 可选指定顶点：按模式 1–3 个已知 portal 名（单顶点 1 / 双顶点 1–2 / 三顶点 1–3 / 最大化 3；竹笋 3 个外层顶点）
+  "start_vertices": "",          // 可选指定顶点：按模式 1–3 个已知 portal 名（单顶点 1 / 扇区 1 个锚点 / 双顶点 1–2 / 三顶点 1–3 / 最大化 3；竹笋 3 个外层顶点）
     "output_csv": true,            // 生成 txt/csv
   "images": false,               // 生成 PNG 地图
   "step_plots": false            // 生成分帧图 + GIF（慢）
@@ -348,7 +348,7 @@ pip install httpx2   # starlette 1.10 的 TestClient 依赖 httpx2
 本仓库以 GNU General Public License v3.0-or-later 发布，见 `LICENSE.md`；
 作为衍生作品，本仓库（含前端与后端）不能改为 MIT 等更宽松的协议。
 
-## 10. 生成模式（单/双/三顶点、竹笋）
+## 10. 生成模式（单/扇区/双/三顶点、竹笋）
 
 左侧「生成模式」下拉在提交计划前选择，默认「当前定位最大化」（与原算法一致）。
 其余模式是对递归分裂（`Field.split`）加**分裂点选择策略**：
@@ -356,6 +356,7 @@ pip install httpx2   # starlette 1.10 的 TestClient 依赖 httpx2
 | 模式 | 策略 | 效果 |
 | --- | --- | --- |
 | 单顶点多重 | 分裂点从「距三角形一个顶点最近的 3 个内部 portal」中随机选 | 嵌套 field 沿该顶点共享顶点，形成顶点链（可递归多层） |
+| 扇区多重（单锚点） | 指定 1 个锚点 portal（或自动取靠近凸包中心者），沿凸包边把外围分成若干独立扇区；每个扇区用单顶点嵌套由内向外构建 | 每个扇区一个根 field，扇区之间只共享锚点径向 link；最终统一做定向/顺序优化，保持 field 下 link 与 SBUL 约束 |
 | 双顶点多重 | 分裂点从「距对边中点最近的 3 个内部 portal」中随机选 | 子 field 共享一条边，形成边链（可递归多层，实际层数由几何与随机分裂决定） |
 | 三顶点多重 | 分裂点从「距质心最近的 3 个内部 portal」中随机选 | 近似同构、嵌套方向居中（可递归多层） |
 | 竹笋（完全多重） | 递归中心点细分（HCF，参考 Konano/Ingress-Field-Design） | 外层三角形内均匀覆盖 N 层 field（N=3–7 或 max）；按 40 出度定向，并通过施工顺序让 field 下 link 为 0 |
@@ -455,7 +456,7 @@ field 生成进度统一显示为 `generating field plans (已完成迭代次数
 「替换选中 Po…」粘贴或上传新 Po 列表替换这些点，其余 Po 与参数保持不变。替换后索引变化会清空
 已绘制的已有 link并提示重画。
 
-API：`params.mode` ∈ `maximize` / `single` / `dual` / `triple` / `bamboo`；
+API：`params.mode` ∈ `maximize` / `single` / `sector` / `dual` / `triple` / `bamboo`；
 `bamboo` 必选 `params.layers`（3–7 的整数或 `"max"`），可选 `params.bamboo_time_limit`
 （秒，默认 120；0 或负数表示不设时间上限）。
 结果 `stats.mode`、`stats.layers`（嵌套层数）与 `warnings` 回显实际模式与忽略项提示。
@@ -464,7 +465,7 @@ API：`params.mode` ∈ `maximize` / `single` / `dual` / `triple` / `bamboo`；
 
 后继开发目标见 [ROADMAP.md](ROADMAP.md)：
 
-- 多重覆盖：单顶点多重、双顶点多重、三顶点多重、竹笋（3–7 重或 max）；
+- 多重覆盖：单顶点多重、扇区多重（单锚点）、双顶点多重、三顶点多重、竹笋（3–7 重或 max）；
 - 大模型接入：用自然语言描述需求（模式、key 约束、探员数等）生成计划；
 - 分步可视化 + GIF：按施工步骤播放（当前步只高亮 A-B / 当前三角形，未到的不显示），
   高对比离散配色、无渐变；支持导出按步 GIF。
@@ -588,7 +589,7 @@ export MAXFIELD_LLM_TIMEOUT="30"                              # 可选，秒
 **指定顶点**（左栏「指定顶点」，所有模式生效）：按模式填入 **1–3 个已知 portal 名**（逗号/
 顿号/分号分隔均可，留空 = 自动选）：
 
-- 单顶点多重：恰好 1 个；双顶点多重：1–2 个；三顶点多重：1–3 个；
+- 单顶点多重：恰好 1 个；扇区多重：恰好 1 个（公共锚点）；双顶点多重：1–2 个；三顶点多重：1–3 个；
 - 最大化/竹笋：恰好 3 个（或留空自动；竹笋的 3 个即外层三角形）。
 
 不足 3 个时，会在「离给定顶点质心最近的 40 个 portal」中按**面积最大**补全出剩余顶点，

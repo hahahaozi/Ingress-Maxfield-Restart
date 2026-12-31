@@ -558,6 +558,15 @@ class Field:
           DeadendError :: Unable to build fields
         """
         #
+        # Build jet links for children first (inside-out), then finish this
+        # field.  This makes every outer field complete after all links
+        # originating inside it, so no link has to be thrown from under an
+        # already-completed field.
+        #
+        if self.children:
+            self.children[1].build_final_links(graph, portals_gno)
+            self.children[2].build_final_links(graph, portals_gno)
+        #
         # Add jet links for this field, which can be reversible if
         # it is exterior.
         #
@@ -571,12 +580,6 @@ class Field:
                      reversible=True)
             add_link(graph, self.vertices[0], self.vertices[2],
                      reversible=True)
-        #
-        # Build jet links for children
-        #
-        if self.children:
-            self.children[1].build_final_links(graph, portals_gno)
-            self.children[2].build_final_links(graph, portals_gno)
 
     def assign_fields_to_links(self, graph):
         """

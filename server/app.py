@@ -50,7 +50,7 @@ from .maxfield.maxfield import (PortalParseError, __version__,
 from .planbuild import (_merge_zones, _parse_existing_links,
                         _parse_start_vertices, _parse_zones)
 
-SERVER_VERSION = '1.7.34'
+SERVER_VERSION = '1.7.35'
 
 MAX_PORTALS_TEXT = 1_000_000
 
@@ -96,9 +96,10 @@ PARAM_LIMITS = {
 
 # Generation modes. "maximize" is the classical random-search planner;
 # the others bias the recursive field splitter towards single-vertex,
-# dual-vertex, triple-vertex ("centroid") or a homogeneous recursive
-# bamboo ("bamboo").
-GEN_MODES = ('maximize', 'single', 'dual', 'triple', 'bamboo')
+# dual-vertex, triple-vertex ("centroid"), a single-anchor fan-sector
+# multilayer mode ("sector") or a homogeneous recursive bamboo
+# ("bamboo").
+GEN_MODES = ('maximize', 'single', 'sector', 'dual', 'triple', 'bamboo')
 
 UNDER_FIELD_PRESETS = [
     {'label': '2 km（2024 年 1 月后的规则）', 'value': 2000},

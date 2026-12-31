@@ -379,6 +379,8 @@ def _parse_start_vertices(raw, portals, mode='maximize'):
     comma-like / semicolon / newline), depending on the mode:
 
     * ``single``   -> exactly 1 vertex (the shared vertex);
+    * ``sector``   -> 1 anchor portal (or empty = automatic); the anchor
+                      splits the convex hull into fan sectors;
     * ``dual``     -> 1-2 vertices (the pair);
     * ``triple``   -> 1-3 vertices;
     * ``maximize`` -> exactly 3 (or empty = auto);
@@ -415,12 +417,13 @@ def _parse_start_vertices(raw, portals, mode='maximize'):
     if not gnos:
         return None
     limits = {
-        'single': (1, 1), 'dual': (1, 2), 'triple': (1, 3),
+        'single': (1, 1), 'sector': (1, 1), 'dual': (1, 2), 'triple': (1, 3),
         'bamboo': (3, 3), 'maximize': (3, 3),
     }.get(mode, (3, 3))
     lo, hi = limits
     if not lo <= len(names) <= hi:
-        label = {'single': '单顶点多重', 'dual': '双顶点多重',
+        label = {'single': '单顶点多重', 'sector': '单顶点扇区多重',
+                 'dual': '双顶点多重',
                  'triple': '三顶点多重', 'bamboo': '竹笋',
                  'maximize': '最大化模式'}.get(mode, '该模式')
         if lo == hi:
@@ -432,6 +435,10 @@ def _parse_start_vertices(raw, portals, mode='maximize'):
             .format(label, lo, hi, len(names)))
     if len(set(gnos)) != len(gnos):
         raise ValueError('指定的顶点必须是不同的 portal。')
+    if mode == 'sector':
+        # A sector anchor is a single portal (may be interior or on the
+        # convex hull); it is not auto-completed into a starting triangle.
+        return {'triple': None, 'specified': gnos, 'added': []}
     if len(gnos) == 3:
         p0, p1, p2 = (portals[gno] for gno in gnos)
         area2 = abs((p1['lon'] - p0['lon']) * (p2['lat'] - p0['lat']) -
@@ -1818,7 +1825,8 @@ def run(portals_text, params, progress=None, outdir=None,
     # Generation mode (needed before "指定顶点" to validate the count)
     #
     mode = str(params.get('mode', 'maximize'))
-    if mode not in ('maximize', 'single', 'dual', 'triple', 'bamboo'):
+    if mode not in ('maximize', 'single', 'sector', 'dual', 'triple',
+                    'bamboo'):
         raise ValueError('Unknown generation mode: {0}'.format(mode))
     #
     # Optional explicit starting triangle ("指定顶点"): single/dual/triple
@@ -1940,6 +1948,18 @@ def run(portals_text, params, progress=None, outdir=None,
               'fields={3})'.format(
                   time.time() - t_bam, info['layers'], len(info['order']),
                   sum(len(f) for f in info['fields'])), flush=True)
+    elif mode == 'sector':
+        # Single-anchor fan-sector mode: the optional "start_vertices"
+        # entry is the shared anchor, not a starting triangle.
+        if start_sel:
+            anchor = int(start_sel['specified'][0])
+            plan.field_start = [anchor]
+            plan.pinned_start = True
+            warnings.append(
+                '指定锚点：{0}（以该 portal 为公共顶点划分扇区）。'
+                .format(portals[anchor]['name']))
+        else:
+            plan.pinned_start = False
     elif start_sel:
         #
         # Try the user's vertices as the starting triangle.  Some

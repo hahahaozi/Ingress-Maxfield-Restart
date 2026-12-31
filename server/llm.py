@@ -46,7 +46,7 @@ ALLOWED_PARAMS = (
     'num_solutions', 'no_time_limit',
 )
 
-MODES = ('maximize', 'single', 'dual', 'triple', 'bamboo')
+MODES = ('maximize', 'single', 'sector', 'dual', 'triple', 'bamboo')
 
 SYSTEM_PROMPT = """\
 You translate a user's request (Chinese or English) about an Ingress
@@ -58,7 +58,9 @@ Return ONLY a JSON object, no markdown fences, exactly in the shape:
 Rules:
 - Only include the keys the user actually expressed an intent about.
 - Allowed keys and ranges:
-  mode: one of maximize, single, dual, triple, bamboo
+  mode: one of maximize, single, sector, dual, triple, bamboo
+    (sector = single-anchor fan sectors over the convex hull: pick one
+    shared anchor portal and fill each hull triangle independently)
   layers: integer 3..7 or "max" (bamboo layers; only with mode=bamboo;
     "max" lets the planner pick the largest achievable layer count)
   num_agents: integer 1..40 (number of agents building together)
@@ -81,7 +83,8 @@ Rules:
     reported as a count and a warning, never a hard error).
   start_vertices: string, the portal names the user wants as the starting
     triangle vertices, e.g. "portal A, portal B, portal C".
-    Single-vertex mode takes exactly 1 name, dual-vertex mode 1-2,
+    Single-vertex mode takes exactly 1 name, sector mode takes exactly 1
+    name (the shared anchor portal), dual-vertex mode 1-2,
     triple-vertex mode 1-3; maximize takes exactly 3 (fewer names than 3
     are auto-completed from nearby portals). Bamboo mode optionally takes
     exactly 3 names as the outer triangle (leave empty to auto-select the
