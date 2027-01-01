@@ -1,7 +1,7 @@
 # Ingress Maxfield · Web 服务
 
-> 当前版本：服务端 **1.24.2** · Maxfield 算法 4.1.1（版本号按语义化规则从初始提交 0.0.0 重算；
-> 仓库初始化之前的早期版本不再单独编号）。
+> 当前版本：服务端 **1.24.2** · Maxfield 算法 **5.12.1**（服务端版本号按语义化规则从初始提交 0.0.0 重算；
+> Maxfield 版本号按同一规则从原 4.1.0 起重算；仓库初始化之前的早期版本不再单独编号）。
 
 把 [tvwenger/maxfield](https://github.com/tvwenger/maxfield)（v4.0，GPL-3.0）的核心算法包进一个小型
 Web 服务：一个 FastAPI 后端 + 一个纯原生 JS 前端（无 CDN、无构建步骤），浏览器里粘贴 portal

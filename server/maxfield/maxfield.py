@@ -32,7 +32,7 @@ from urllib.parse import unquote
 from .plan import Plan
 from .results import Results
 
-__version__ = '4.1.1'
+__version__ = '5.12.1'
 
 # Matches the pll=lat,lon portion of an Intel URL, whether or not it is
 # the last query parameter, and with either a literal or percent-encoded
