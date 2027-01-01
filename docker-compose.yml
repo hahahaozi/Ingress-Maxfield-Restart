@@ -1,7 +1,7 @@
 services:
   maxfield:
     build: .
-    image: ingress-maxfield:latest
+    image: hahahaozi/ingress-maxfield:latest
     container_name: ingress-maxfield
     ports:
       - "8000:8000"

@@ -222,11 +222,26 @@ python serve.py               # 默认 0.0.0.0:8000
 
 ## 5. Docker 部署
 
+直接从 Docker Hub 拉取（无需克隆仓库）：
+
+```bash
+docker pull hahahaozi/ingress-maxfield:latest
+docker run -d --name ingress-maxfield -p 8000:8000 \
+  -v maxfield-data:/app/data \
+  --restart unless-stopped \
+  hahahaozi/ingress-maxfield:latest
+```
+
+打开 `http://localhost:8000`。镜像支持 `linux/amd64` 与 `linux/arm64`，内嵌
+`MAXFIELD_MAX_JOBS=1`、数据卷 `/app/data` 和自动健康检查。
+
+从源码构建 / 使用 Compose：
+
 ```bash
 docker compose up -d --build
 # 或
-docker build -t ingress-maxfield .
-docker run -d -p 8000:8000 -v maxfield-data:/app/data ingress-maxfield
+docker build -t hahahaozi/ingress-maxfield:latest .
+docker run -d -p 8000:8000 -v maxfield-data:/app/data hahahaozi/ingress-maxfield:latest
 ```
 
 `docker-compose.yml` 默认 `MAXFIELD_MAX_JOBS=1`、不限制单任务时长、数据卷持久化。前端没有登录，
