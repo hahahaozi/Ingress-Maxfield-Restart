@@ -27,5 +27,8 @@ Thumbs.db
 /_*.py
 /_*.png
 
+# personal one-click launcher (kept local only, not part of the project)
+/run-maxfield.ps1
+
 # large demo binary (regenerable; kept out of git)
 examples/plan_movie.gif
