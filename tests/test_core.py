@@ -1406,6 +1406,74 @@ class StartVerticesParseTest(unittest.TestCase):
         self.assertIsNone(_specified_off_hull_warning(
             self.PORTALS, sel, [0, 1, 2, 3]))
 
+    @staticmethod
+    def _grid_text(n=4):
+        lines = []
+        for iy in range(n):
+            for ix in range(n):
+                lines.append('P{0}_{1}; {2},{3}'.format(
+                    ix, iy, 25.0 + iy * 0.003, 121.5 + ix * 0.003))
+        return '\n'.join(lines)
+
+    def test_single_interior_vertex_auto_switches_to_sector(self):
+        """单顶点模式的指定点位于凸包内时自动切换为扇区模式。"""
+        params = {
+            'mode': 'single', 'start_vertices': 'P1_1',
+            'num_field_iterations': 10, 'num_cpus': 1,
+            'output_csv': False, 'images': False, 'step_plots': False,
+            'max_sbul': None,
+        }
+        result = run(self._grid_text(4), params)
+        self.assertEqual(result['stats']['mode'], 'sector')
+        self.assertEqual(result['meta']['params']['mode'], 'sector')
+        self.assertTrue(any('自动切换为扇区多重' in w and 'P1_1' in w
+                            for w in result['warnings']))
+        self.assertTrue(any('指定锚点：P1_1' in w
+                            for w in result['warnings']))
+        anchor = next(p['i'] for p in result['portals']
+                      if p['name'] == 'P1_1')
+        self.assertTrue(any(anchor in f['vertices']
+                            for f in result['fields']))
+
+    def test_dual_interior_vertices_are_main_vertices(self):
+        """双顶点模式允许指定凸包内点（作为主顶点，外层三角形自动选）。"""
+        params = {
+            'mode': 'dual', 'start_vertices': 'P1_1, P2_1',
+            'num_field_iterations': 10, 'num_cpus': 1,
+            'output_csv': False, 'images': False, 'step_plots': False,
+            'max_sbul': 0,
+        }
+        result = run(self._grid_text(4), params)
+        self.assertEqual(result['stats']['mode'], 'dual')
+        self.assertTrue(any('外层起始三角形已改为自动从凸包选取' in w
+                            and 'P1_1、P2_1' in w
+                            for w in result['warnings']))
+        self.assertTrue(any('主顶点' in w for w in result['warnings']))
+        used = {i for f in result['fields'] for i in f['vertices']}
+        for name in ('P1_1', 'P2_1'):
+            idx = next(p['i'] for p in result['portals']
+                       if p['name'] == name)
+            self.assertIn(idx, used)
+            self.assertTrue(any(
+                l['o'] == idx or l['d'] == idx for l in result['links']))
+        self.assertLessEqual(result['stats']['sbul_total'], 0)
+
+    def test_triple_interior_vertex_is_allowed(self):
+        params = {
+            'mode': 'triple', 'start_vertices': 'P1_1',
+            'num_field_iterations': 10, 'num_cpus': 1,
+            'output_csv': False, 'images': False, 'step_plots': False,
+            'max_sbul': 0,
+        }
+        result = run(self._grid_text(4), params)
+        self.assertEqual(result['stats']['mode'], 'triple')
+        self.assertTrue(any('主顶点' in w and 'P1_1' in w
+                            for w in result['warnings']))
+        idx = next(p['i'] for p in result['portals']
+                   if p['name'] == 'P1_1')
+        self.assertTrue(any(idx in f['vertices']
+                            for f in result['fields']))
+
     def test_dual_mode_takes_one_or_two(self):
         one = _parse_start_vertices('冬季花架', self.PORTALS, 'dual')
         self.assertEqual(len(one['triple']), 3)

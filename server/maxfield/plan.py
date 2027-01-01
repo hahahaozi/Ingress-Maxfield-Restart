@@ -111,6 +111,10 @@ class Plan:
         self.field_max_depth = field_max_depth
         self.field_start = field_start
         self.pinned_start = False
+        # Optional logical main vertices (preferred link destinations).
+        # They do not have to be vertices of the outer starting triangle;
+        # e.g. dual/triple modes may specify interior portals as mains.
+        self.main_vertices = None
         self.zone_of = list(zone_of) if zone_of else []
         self.zone_strict = list(zone_strict) if zone_strict else []
         if under_field_limit is not None:

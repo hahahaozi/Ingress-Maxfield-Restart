@@ -301,8 +301,8 @@ class Generator:
         #
         strategy = getattr(self.plan, 'field_strategy', 'maximize')
         start_vertices = getattr(fielder, 'start_vertices', None)
-        main_vertices = []
-        if start_vertices:
+        main_vertices = list(getattr(self.plan, 'main_vertices', None) or [])
+        if not main_vertices and start_vertices:
             if strategy == 'single':
                 main_vertices = [start_vertices[0]]
             elif strategy == 'sector':

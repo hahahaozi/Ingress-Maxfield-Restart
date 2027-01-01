@@ -158,7 +158,7 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
               <textarea id="zones-blocked" rows="2" spellcheck="false" placeholder="区域C: portal5, portal6&#10;区域D: portal7, portal8"></textarea>
               <span class="hint">每行：区域名: portal 名, …（施工顺序尽量不跨区，仅统计提醒）</span>
             </label>
-            <label class="span2">指定顶点<span class="tip" tabindex="0" aria-label="指定顶点说明">!<span class="tip-body">可选：按模式填 1–3 个 portal 名（逗号分隔），作为第一个三角形的顶点。<br><br>单顶点多重填 1 个；扇区多重填 1 个（公共锚点）；双顶点多重填 1–2 个；三顶点多重填 1–3 个；最大化模式填 3 个（或留空自动选）；竹笋可填 3 个外层顶点（或用留空自动选最大外层三角形）。<br><br>不足 3 个时，用离给定顶点最近的 portal 自动补全三角形（取面积最大的一组）。<br><br>名字要能在左侧列表里找到（可简写）；不存在、重复或共线会报错。<br><br>Alt+点击地图上的 portal 可快速填入（再次点击取消，最多 3 个）。</span></span>
+            <label class="span2">指定顶点<span class="tip" tabindex="0" aria-label="指定顶点说明">!<span class="tip-body">可选：按模式填 1–3 个 portal 名（逗号分隔），作为主顶点（优先作为 link 终点，也可为凸包内点）。<br><br>单顶点多重填 1 个；扇区多重填 1 个（公共锚点）；双顶点多重填 1–2 个；三顶点多重填 1–3 个；最大化模式填 3 个（或留空自动选）；竹笋可填 3 个外层顶点（或用留空自动选最大外层三角形）。<br><br>单顶点指定点位于凸包内时会自动切换为扇区多重（以该点为公共锚点）；双/三顶点指定点可为凸包内点，外层起始三角形自动选取；最大化/竹笋的指定点必须位于凸包上。<br><br>不足 3 个时，用离给定顶点最近的 portal 自动补全三角形（取面积最大的一组）。<br><br>名字要能在左侧列表里找到（可简写）；不存在、重复或共线会报错。<br><br>Alt+点击地图上的 portal 可快速填入（再次点击取消，最多 3 个）。</span></span>
               <input id="start-vertices" type="text" spellcheck="false" placeholder="可选：按模式 1–3 个 portal 名，逗号分隔，例如：冬季花架, 五大连池, 山译阅海苑">
               <span class="hint">单顶点 1 个 / 扇区 1 个锚点 / 双顶点 1–2 / 三顶点 1–3 / 最大化 3 个 / 竹笋 3 个外层顶点（留空自动）</span>
             </label>
@@ -475,7 +475,7 @@ placeholder="用一句话描述需求，例如：用竹笋模式 4 重，3 个�
   </div>
 </div>
 
-<script src="/static/i18n.js?v=10"></script>
+<script src="/static/i18n.js?v=11"></script>
 <script src="/static/app.js?v=92"></script>
 </body>
 </html>

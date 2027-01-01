@@ -303,7 +303,7 @@ def _specified_off_hull_warning(portals, start_sel, hull):
     more = ' 等' if len(hull) > 10 else ''
     return (
         '指定顶点「{0}」不在 portal 集合的凸包（最外层边界）上，'
-        '无法作为最外层起始三角形的顶点（单/双/三顶点模式的主顶点'
+        '无法作为最外层起始三角形的顶点（最大化/竹笋模式的指定顶点'
         '必须在凸包上）；本次已自动改用其它起始顶点。'
         '可选凸包 portal：{1}{2}。'
         .format(names, hull_names, more))
@@ -1872,6 +1872,52 @@ def run(portals_text, params, progress=None, outdir=None,
                 existing_links=existing_links,
                 under_field_limit=under_limit,
                 max_sbul=max_sbul)
+    #
+    # Specified vertices that are not on the convex hull.
+    #
+    # * old "single" mode: auto-switch to the single-anchor fan-sector
+    #   mode with the specified portal as the shared anchor (an interior
+    #   anchor is valid for sectors);
+    # * dual/triple: keep the mode's geometry (automatic outer starting
+    #   triangle from the hull) but use the specified vertices as the
+    #   logical main vertices of link orientation (preferred destinations).
+    # * maximize/bamboo: the 3 vertices define the outer triangle, so
+    #   they still have to be on the hull (handled by the existing
+    #   start-triangle fallback below).
+    #
+    hull_set = {int(v) for v in plan.perim_portals}
+    interior_main = False
+    if start_sel and mode in ('single', 'dual', 'triple'):
+        off_hull = [int(g) for g in start_sel['specified']
+                    if int(g) not in hull_set]
+        if off_hull and mode == 'single':
+            anchor = int(start_sel['specified'][0])
+            names = '、'.join(portals[g]['name'] for g in off_hull)
+            warnings.append(
+                '指定顶点「{0}」不在 portal 集合的凸包（最外层边界）上：'
+                '单顶点多重已自动切换为扇区多重（以该 portal 为公共锚点）。'
+                .format(names))
+            mode = 'sector'
+            params['mode'] = 'sector'
+            strategy = 'sector'
+            plan.field_strategy = 'sector'
+            start_sel = {'triple': None, 'specified': [anchor], 'added': []}
+        elif off_hull and mode in ('dual', 'triple'):
+            triple = start_sel.get('triple')
+            if triple:
+                if mode == 'dual':
+                    plan.main_vertices = [int(triple[1]), int(triple[2])]
+                else:
+                    plan.main_vertices = [int(v) for v in triple]
+            plan.pinned_start = False
+            plan.field_start = None
+            interior_main = True
+            names = '、'.join(portals[g]['name'] for g in off_hull)
+            warnings.append(
+                '指定顶点「{0}」不在 portal 集合的凸包（最外层边界）上：'
+                '外层起始三角形已改为自动从凸包选取，指定顶点作为主顶点'
+                '（优先作为 link 终点；几何仍按该模式生成）。'
+                .format(names))
 
     def _trial_plan(triple, depth):
         """Build one plan pinned to ``triple``; return it only if valid."""
@@ -1960,7 +2006,7 @@ def run(portals_text, params, progress=None, outdir=None,
                 .format(portals[anchor]['name']))
         else:
             plan.pinned_start = False
-    elif start_sel:
+    elif start_sel and not interior_main:
         #
         # Try the user's vertices as the starting triangle.  Some
         # triangles cannot be decomposed by the requested strategy
