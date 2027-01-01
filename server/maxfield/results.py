@@ -37,38 +37,57 @@ import numpy as np
 #
 # Plotting dependencies are optional: the web deployment can run
 # without matplotlib/imageio/gifsicle and simply skip the figures.
+# They are imported lazily (PEP 562 module __getattr__) on first use so a
+# worker process that never generates figures (skip_plots job) pays no
+# matplotlib/imageio import cost (~1-2s) and holds no extra memory.
 #
-try:
-    import matplotlib
-    matplotlib.use('Agg')
-    import matplotlib.pyplot as plt
-    from matplotlib import image as mpl_image
-    from matplotlib.patches import Polygon
-    _HAS_MPL = True
-except ImportError:  # pragma: no cover - environment dependent
-    plt = None
-    mpl_image = None
-    Polygon = None
-    _HAS_MPL = False
+_OPTIONAL_LOADED = False
 
-try:
-    import imageio
-    _HAS_IMAGEIO = True
-except ImportError:  # pragma: no cover - environment dependent
-    imageio = None
-    _HAS_IMAGEIO = False
 
-try:
-    from pygifsicle import optimize as gifsicle_optimize
-except ImportError:  # pragma: no cover - environment dependent
-    gifsicle_optimize = None
+def _load_optional():
+    """Import the optional plotting/gif dependencies exactly once."""
+    global _OPTIONAL_LOADED, plt, mpl_image, Polygon, _HAS_MPL
+    global imageio, _HAS_IMAGEIO, gifsicle_optimize
+    if _OPTIONAL_LOADED:
+        return
+    _OPTIONAL_LOADED = True
+    try:
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+        from matplotlib import image as mpl_image
+        from matplotlib.patches import Polygon
+        _HAS_MPL = True
+    except ImportError:  # pragma: no cover - environment dependent
+        plt = None
+        mpl_image = None
+        Polygon = None
+        _HAS_MPL = False
+    try:
+        import imageio
+        _HAS_IMAGEIO = True
+    except ImportError:  # pragma: no cover - environment dependent
+        imageio = None
+        _HAS_IMAGEIO = False
+    try:
+        from pygifsicle import optimize as gifsicle_optimize
+    except ImportError:  # pragma: no cover - environment dependent
+        gifsicle_optimize = None
+
+
+def __getattr__(name):
+    if name in ('plt', 'mpl_image', 'Polygon', '_HAS_MPL',
+                'imageio', '_HAS_IMAGEIO', 'gifsicle_optimize'):
+        _load_optional()
+        return globals().get(name)
+    raise AttributeError(
+        'module {0!r} has no attribute {1!r}'.format(__name__, name))
 
 
 def _require_matplotlib():
     if not _HAS_MPL:
         raise RuntimeError(
-            "matplotlib is not installed; install it to generate "
-            "map images.")
+            "未安装 matplotlib，无法生成地图图片；请先安装 matplotlib。")
 
 # AP gained for various actions
 _AP_PER_PORTAL = 1750 # assuming capture and full resonator deployment
@@ -621,8 +640,8 @@ class Results:
                 if ass['agent'] == agent:
                     break
             else:
-                raise ValueError("Could not find agent {0} in "
-                                 "assignments".format(agent))
+                raise ValueError(
+                    "在分配方案中找不到探员 {0}。".format(agent))
             portal_idx = ass['location']
             agents_last_pos.append(portal_idx)
             xpos = self.plan.portals_mer[portal_idx, 0]

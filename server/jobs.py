@@ -28,6 +28,11 @@ _JOB_ID_RE = re.compile(r'^[0-9a-z-]{6,40}$')
 _SCRATCH_FILES = {'request.json', 'status.json', 'worker_status.json',
                   'plan.json', 'log.txt'}
 _JOB_ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789'
+# Coalesce transient status.json writes to at most once per interval.  The
+# web UI reads the live in-memory Job (``JobManager.get`` -> ``Job.snapshot``),
+# so status.json is only needed for crash recovery; rewriting it on every
+# progress line and 3-second heartbeat is pure IO churn.
+_PERSIST_INTERVAL = 1.0
 
 
 def _now():
@@ -96,6 +101,9 @@ class Job:
         self.heartbeat_at = None
         self.timeout = 0.0
         self.lock = threading.Lock()
+        self._last_persist = 0.0
+        # 日志延迟加载：磁盘恢复的任务首次请求日志时才读 log.txt。
+        self._log_loaded = False
 
     def snapshot(self, include_log=False):
         data = {
@@ -217,16 +225,8 @@ class JobManager:
             job.finished_at = status.get('finished_at')
             job.heartbeat_at = status.get('heartbeat_at')
             job.timeout = float(status.get('timeout') or 0.0)
-            # 重启后恢复日志（deque 是内存态，log.txt 才是持久化副本）
-            log_path = jobdir / 'log.txt'
-            if log_path.exists():
-                try:
-                    with open(log_path, 'r', encoding='utf-8',
-                              errors='replace') as fin:
-                        for line in fin:
-                            job.log.append(line.rstrip('\n'))
-                except OSError:
-                    pass
+            # log.txt 不在启动时读取：日志体积可能很大，且只在用户打开某
+            # 个任务的日志页时才需要。改为首次请求时按需加载（_ensure_log）。
             self.jobs[job.id] = job
 
     def _persist(self, job):
@@ -235,22 +235,61 @@ class JobManager:
         _write_json_atomic(job.dir / 'status.json', snapshot)
 
     def _update(self, job, **fields):
+        """Apply fields in memory and persist ``status.json``.
+
+        ``status.json`` is read only at startup (crash recovery) and by the
+        error-report endpoint, never by the polling UI.  A heartbeat-only
+        update (``@@H`` every 3s) is therefore memory-only, and other
+        transient updates (progress lines) are coalesced to at most once per
+        ``_PERSIST_INTERVAL``.  State transitions always persist immediately
+        so a crash leaves the job in a recoverable terminal state.
+        """
+        state_change = 'state' in fields
+        heartbeat_only = (not state_change and set(fields) == {'heartbeat_at'})
+        now = time.time()
         with job.lock:
             for key, value in fields.items():
                 setattr(job, key, value)
-            snapshot = job.snapshot()
-        try:
-            _write_json_atomic(job.dir / 'status.json', snapshot)
-        except OSError:
-            # A status write must never kill the driver thread; the next
-            # progress line (or the final state) persists the job again.
-            pass
+            if heartbeat_only:
+                snapshot = None
+            elif state_change or (now - job._last_persist) >= _PERSIST_INTERVAL:
+                job._last_persist = now
+                snapshot = job.snapshot()
+            else:
+                snapshot = None
+        if snapshot is not None:
+            try:
+                _write_json_atomic(job.dir / 'status.json', snapshot)
+            except OSError:
+                # A status write must never kill the driver thread; the next
+                # progress line (or the final state) persists the job again.
+                pass
 
     def _append_log(self, job, line):
         job.log.append(line)
         try:
             with open(job.dir / 'log.txt', 'a', encoding='utf-8') as fout:
                 fout.write(line + '\n')
+        except OSError:
+            pass
+
+    def _ensure_log(self, job):
+        """按需从 log.txt 回填日志（每个任务最多一次）。
+
+        新任务在 ``create()`` 里已置 ``_log_loaded=True``，日志由
+        ``_append_log`` 实时维护；只有磁盘恢复的终态任务需要回填。
+        """
+        if job._log_loaded:
+            return
+        job._log_loaded = True
+        log_path = job.dir / 'log.txt'
+        if not log_path.exists():
+            return
+        try:
+            with open(log_path, 'r', encoding='utf-8',
+                      errors='replace') as fin:
+                for line in fin:
+                    job.log.append(line.rstrip('\n'))
         except OSError:
             pass
 
@@ -272,6 +311,7 @@ class JobManager:
             jobdir.mkdir(parents=True)
             _write_json_atomic(jobdir / 'request.json', request)
             job = Job(job_id, jobdir, request)
+            job._log_loaded = True  # 新任务日志由 _append_log 实时维护
             job_params = request.get('params') or {}
             job.timeout = 0.0 if job_params.get('no_time_limit') else self.timeout
             self.jobs[job_id] = job
@@ -587,6 +627,8 @@ class JobManager:
         job = self.get_job(job_id)
         if job is None:
             return None
+        if include_log:
+            self._ensure_log(job)
         return job.snapshot(include_log=include_log)
 
     def request_payload(self, job_id):
@@ -684,10 +726,12 @@ class JobManager:
 def sweep_orphan_workers():
     """Windows：清理“上次服务被强杀”后残留的 worker 进程树。
 
-    只看「这个进程是不是当前 serve.py 的后代」：当前 serve.py 的整棵
-    进程树（daemon、daemon 派生的 job 进程、IterPool 的 spawn 子进程）
-    全部保留；其余带 server.worker 的进程（父进程已死/不属于本服务）
-    视为残留，按树杀掉。
+    只看「这个进程是不是当前进程的后代」：当前进程（正常是 serve.py，
+    单测里是 ``python -m unittest``，其余宿主同理）的整棵进程树
+    （daemon、daemon 派生的 job 进程、IterPool 的 spawn 子进程）全部
+    保留；其余带 server.worker 的进程（父进程已死/不属于本进程）视为
+    残留，按树杀掉。用 ``os.getpid()`` 而非命令行字符串判断，这样
+    无论宿主是谁都不会误杀本进程自己派生的 daemon。
     """
     if os.name != 'nt':
         return 0
@@ -729,10 +773,8 @@ def sweep_orphan_workers():
         if 'server.worker' not in cmd:
             continue
         reach = ancestors(pid)
-        root_serve = any(
-            'serve.py' in (by_pid.get(a, {}).get('CommandLine') or '')
-            for a in reach if a in by_pid)
-        if root_serve:
+        owned = os.getpid() in reach
+        if owned:
             keep.add(pid)
         else:
             victims.append(pid)

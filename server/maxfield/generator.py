@@ -335,9 +335,14 @@ class Generator:
         #
         destination_portals = [link[1] for link in graph.edges
                                if not graph.edges[link].get('existing')]
-        graph.max_keys = max(0, int(np.max([
-            destination_portals.count(i)-portal['keys']
-            for i, portal in enumerate(self.plan.portals)]))) if destination_portals else 0
+        if destination_portals:
+            dest_counts = np.bincount(
+                destination_portals, minlength=len(self.plan.portals))
+            keys = np.asarray([p['keys'] for p in self.plan.portals],
+                              dtype=int)
+            graph.max_keys = int(max(0, int(np.max(dest_counts - keys))))
+        else:
+            graph.max_keys = 0
         #
         # Enforce the under-field link length rule: a link whose origin
         # portal is already under a field when thrown may not be longer

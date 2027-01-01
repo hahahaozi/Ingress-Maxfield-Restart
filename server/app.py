@@ -34,25 +34,75 @@ import json
 import mimetypes
 import os
 import platform
+import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import csvimport, llm
 from .iitc_import import IitcImportError, IitcImportStore
-from .jobs import JobManager, _write_json_atomic
+from .jobs import JobManager, _write_json_atomic, sweep_orphan_workers
 from .maxfield.maxfield import (PortalParseError, __version__,
                                 parse_portal_text)
 from .planbuild import (_merge_zones, _parse_existing_links,
                         _parse_start_vertices, _parse_zones)
 
-SERVER_VERSION = '1.7.37'
+SERVER_VERSION = '1.7.38'
 
 MAX_PORTALS_TEXT = 1_000_000
+
+# --- error-report hardening (no auth, but bound disk growth and rate) ---
+MAX_REPORTS = 200            # 最多保留的错误报告文件数（超出删除最旧的）
+REPORT_RATE_WINDOW = 60.0    # 节流窗口（秒）
+MAX_REPORTS_PER_WINDOW = 30  # 每个客户端每窗口最多报告数
+
+_report_lock = threading.Lock()
+_report_timestamps = {}      # client_key -> list[float]（monotonic 秒）
+
+
+def _report_rate_limited(client_key: str) -> bool:
+    """Return True if this client already exhausted its report budget."""
+    now = time.monotonic()
+    with _report_lock:
+        # 偶发清理长期不活跃的 key，避免内存无限增长
+        if len(_report_timestamps) > 10_000:
+            cutoff = now - REPORT_RATE_WINDOW
+            for key in list(_report_timestamps):
+                stamps = [t for t in _report_timestamps[key] if t > cutoff]
+                if stamps:
+                    _report_timestamps[key] = stamps
+                else:
+                    del _report_timestamps[key]
+        stamps = _report_timestamps.get(client_key)
+        if stamps is None:
+            _report_timestamps[client_key] = [now]
+            return False
+        cutoff = now - REPORT_RATE_WINDOW
+        stamps = [t for t in stamps if t > cutoff]
+        if len(stamps) >= MAX_REPORTS_PER_WINDOW:
+            _report_timestamps[client_key] = stamps
+            return True
+        stamps.append(now)
+        _report_timestamps[client_key] = stamps
+        return False
+
+
+def _prune_reports(reports_dir: Path) -> None:
+    """Keep at most MAX_REPORTS report files, deleting the oldest first."""
+    try:
+        files = sorted(reports_dir.glob('*.json'), key=lambda p: p.name)
+        for old in files[:-MAX_REPORTS]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
 
 DEFAULT_PARAMS = {
     'num_agents': 1,
@@ -381,12 +431,21 @@ def _log_assistant(text, params, explain):
 def create_app(project_root=None):
     root = Path(project_root or os.environ.get('MAXFIELD_ROOT') or
                 Path(__file__).resolve().parent.parent).resolve()
-    try:
-        swept = sweep_orphan_workers()
-        if swept:
-            print('[maxfield] swept {0} orphan worker tree(s)'.format(swept))
-    except Exception:
-        pass
+    def _sweep_orphans_async():
+        # PowerShell 枚举进程需 0.5~2s，放到后台线程避免阻塞服务启动。
+        # 清理逻辑只杀「非本进程后代」的残留 worker（用 os.getpid()
+        # 判定，serve.py 与单测宿主都正确），与本进程新派生的 worker
+        # 无竞态。
+        try:
+            swept = sweep_orphan_workers()
+            if swept:
+                print('[maxfield] swept {0} orphan worker tree(s)'.
+                      format(swept))
+        except Exception:
+            pass
+
+    threading.Thread(target=_sweep_orphans_async, daemon=True,
+                     name='maxfield-sweep').start()
     manager = JobManager(root)
     iitc_store = IitcImportStore(manager.data_dir)
     if os.environ.get('MAXFIELD_PREWARM', '1') not in ('0', 'false', 'False'):
@@ -422,12 +481,26 @@ def create_app(project_root=None):
     def _shutdown_manager():
         manager.close()
 
+    # 前端缓存策略：
+    # - HTML 入口(`/`)始终 no-cache，确保拿到最新版本引用；
+    # - 带版本号的三大件(style.css / app.js / i18n.js，靠 `?v=` 缓存失效)
+    #   用 immutable 长缓存，浏览器不再每次加载都发条件请求；
+    # - 未版本化的静态文件(example.txt / IITC userscript)给短缓存。
+    _IMMUTABLE_STATIC = {'style.css', 'app.js', 'i18n.js'}
+
     @app.middleware('http')
     async def no_cache_frontend(request, call_next):
-        """让前端静态资源每次重新校验，避免用户拿着旧版 JS/CSS。"""
         response = await call_next(request)
-        if request.url.path.startswith('/static/') or request.url.path == '/':
+        path = request.url.path
+        if path == '/':
             response.headers['Cache-Control'] = 'no-cache, must-revalidate'
+        elif path.startswith('/static/'):
+            name = path.rsplit('/', 1)[-1]
+            if name in _IMMUTABLE_STATIC:
+                response.headers['Cache-Control'] = \
+                    'public, max-age=31536000, immutable'
+            else:
+                response.headers['Cache-Control'] = 'public, max-age=300'
         return response
 
     @app.get('/api/health')
@@ -553,7 +626,7 @@ def create_app(project_root=None):
         return {'ok': True, 'assistant': dict(llm.config())}
 
     @app.post('/api/report-error')
-    def report_error(body: dict):
+    def report_error(body: dict, request: Request):
         """Save a diagnostic error report (portals, params, job artifacts)."""
         if not isinstance(body, dict):
             raise HTTPException(400, '请求格式错误')
@@ -565,6 +638,9 @@ def create_app(project_root=None):
         params = body.get('params')
         if params is not None and not isinstance(params, dict):
             raise HTTPException(400, 'params 必须是对象')
+        client_key = request.client.host if request.client else 'unknown'
+        if _report_rate_limited(client_key):
+            raise HTTPException(429, '错误报告过于频繁，请稍后再试')
         now = datetime.datetime.now().astimezone()
         report_id = now.strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:8]
         jobs = manager.list(limit=20)
@@ -625,6 +701,7 @@ def create_app(project_root=None):
         reports_dir.mkdir(parents=True, exist_ok=True)
         path = reports_dir / (report_id + '.json')
         _write_json_atomic(str(path), report)
+        _prune_reports(reports_dir)
         try:
             size = path.stat().st_size
         except OSError:

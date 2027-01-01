@@ -24,7 +24,7 @@ import numpy as np
 from .maxfield.maxfield import parse_portal_text, __version__
 from .maxfield.plan import Plan
 from .maxfield.generator import Generator
-from .maxfield.field import _interior_portals, _inside_triangle
+from .maxfield.field import _interior_portals
 from .maxfield.bamboo import build_bamboo_plan, BambooError
 from .maxfield.validate import collect_fields, validate_plan
 

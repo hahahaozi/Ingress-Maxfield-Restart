@@ -32,7 +32,7 @@ from urllib.parse import unquote
 from .plan import Plan
 from .results import Results
 
-__version__ = '4.1.0'
+__version__ = '4.1.1'
 
 # Matches the pll=lat,lon portion of an Intel URL, whether or not it is
 # the last query parameter, and with either a literal or percent-encoded
@@ -52,9 +52,9 @@ class PortalParseError(ValueError):
         self.lineno = lineno
         self.portal_name = name
         if lineno is None:
-            full = "Portal {0}: {1}".format(name, message)
+            full = "portal {0}：{1}".format(name, message)
         else:
-            full = "Line {0} (portal {1}): {2}".format(
+            full = "第 {0} 行（portal {1}）：{2}".format(
                 lineno, name, message)
         super(PortalParseError, self).__init__(full)
 
@@ -141,7 +141,7 @@ def parse_portal_lines(lines, portal_list_name='portal list'):
                 if lon is not None:
                     raise PortalParseError(
                         lineno, name,
-                        'has multiple coordinates / Intel URLs')
+                        '包含多个坐标 / Intel URL')
                 lat = float(pll.group(1))
                 lon = float(pll.group(2))
                 continue
@@ -153,17 +153,30 @@ def parse_portal_lines(lines, portal_list_name='portal list'):
                 if lon is not None:
                     raise PortalParseError(
                         lineno, name,
-                        'has multiple coordinates / Intel URLs')
+                        '包含多个坐标 / Intel URL')
                 lat = float(ll.group(1))
                 lon = float(ll.group(2))
                 continue
             #
             # Number of keys
             #
+            # The web UI hint and preview parser write "keys=N" or "keysN";
+            # also keep accepting the bare integer used by CSV import and
+            # older portal files.
+            #
+            key_match = re.fullmatch(
+                r'keys\s*=\s*(\d+)|keys(\d+)', part, re.IGNORECASE)
+            if key_match is not None:
+                if keys_seen:
+                    raise PortalParseError(
+                        lineno, name, '包含多个 keys 数量条目')
+                keys = int(key_match.group(1) or key_match.group(2))
+                keys_seen = True
+                continue
             if re.fullmatch(r'\d+', part):
                 if keys_seen:
                     raise PortalParseError(
-                        lineno, name, 'has multiple key entries')
+                        lineno, name, '包含多个 keys 数量条目')
                 keys = int(part)
                 keys_seen = True
                 continue
@@ -173,7 +186,7 @@ def parse_portal_lines(lines, portal_list_name='portal list'):
             if part.lower() == 'sbul':
                 if sbul_seen:
                     raise PortalParseError(
-                        lineno, name, 'has multiple SBUL entries')
+                        lineno, name, '包含多个 SBUL 条目')
                 sbul = True
                 sbul_seen = True
                 continue
@@ -183,36 +196,34 @@ def parse_portal_lines(lines, portal_list_name='portal list'):
             if part.lower() in ('mk', 'more_keys', 'morekeys'):
                 if more_keys_seen:
                     raise PortalParseError(
-                        lineno, name, 'has multiple MoreKeys entries')
+                        lineno, name, '包含多个 MoreKeys 条目')
                 more_keys = True
                 more_keys_seen = True
                 continue
             raise PortalParseError(
                 lineno, name,
-                'is improperly formatted; unknown property: {0!r} '
-                '(did you remove all semicolons and # symbols from the '
-                'portal name?)'.format(part))
+                '格式不正确；未知属性：{0!r}（是否清除了 portal 名称里的'
+                '分号和 # 符号？）'.format(part))
         #
         # Validate coordinates
         #
         if lat is None or lon is None:
             raise PortalParseError(
                 lineno, name,
-                'is missing an Intel URL or "lat,lon" coordinates '
-                '(did you remove all semicolons and # symbols from the '
-                'portal name?)')
+                '缺少 Intel URL 或 "lat,lon" 坐标（是否清除了 portal 名称里的'
+                '分号和 # 符号？）')
         if not (-90.0 <= lat <= 90.0):
             raise PortalParseError(
                 lineno, name,
-                'latitude {0} is outside [-90, 90]'.format(lat))
+                '纬度 {0} 超出 [-90, 90] 范围'.format(lat))
         if not (-180.0 <= lon <= 180.0):
             raise PortalParseError(
                 lineno, name,
-                'longitude {0} is outside [-180, 180]'.format(lon))
+                '经度 {0} 超出 [-180, 180] 范围'.format(lon))
         if lat == 0.0 and lon == 0.0:
             warnings.append(
-                "Line {0} ({1}): coordinates are (0, 0); please double "
-                "check the Intel URL.".format(lineno, name))
+                "第 {0} 行（{1}）：坐标是 (0, 0)，请检查 Intel URL。".format(
+                    lineno, name))
         #
         # Skip duplicates (portal lists copied from Intel often contain
         # the same portal twice).
@@ -220,8 +231,8 @@ def parse_portal_lines(lines, portal_list_name='portal list'):
         key = (round(lon, 7), round(lat, 7))
         if key in seen:
             warnings.append(
-                "Line {0} ({1}): duplicate coordinates of line {2} "
-                "({3}); skipping this line.".format(
+                "第 {0} 行（{1}）：与第 {2} 行（{3}）坐标重复，"
+                "已跳过该行。".format(
                     lineno, name, seen[key][0], seen[key][1]))
             continue
         if not name:

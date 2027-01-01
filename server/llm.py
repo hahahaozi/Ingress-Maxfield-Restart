@@ -140,6 +140,12 @@ class InvalidParams(LLMError, ValueError):
 
 
 SETTINGS_FILE = 'llm_settings.json'
+# Cache the parsed settings keyed by file mtime so repeated reads (the
+# ``/api/config`` and ``/api/assistant/config`` endpoints call ``config()``
+# -> ``_merged()`` -> ``load_settings()`` on every request) skip the file
+# read and JSON parse when the file has not changed.  Env-var overrides are
+# still read fresh in ``_merged()``, so no-restart env changes keep working.
+_settings_cache = {'mtime_ns': None, 'data': None}
 
 
 class SettingsError(ValueError):
@@ -162,14 +168,29 @@ def _settings_path():
 
 def load_settings():
     """Saved web settings; ``{}`` when the file is absent or unreadable."""
+    path = _settings_path()
     try:
-        with open(_settings_path(), 'r', encoding='utf-8') as handle:
+        mtime_ns = os.stat(path).st_mtime_ns
+    except OSError:
+        _settings_cache['mtime_ns'] = None
+        _settings_cache['data'] = {}
+        return {}
+    if _settings_cache['mtime_ns'] == mtime_ns:
+        return _settings_cache['data']
+    try:
+        with open(path, 'r', encoding='utf-8') as handle:
             data = json.load(handle)
-    except FileNotFoundError:
-        return {}
     except (OSError, ValueError):
+        # Unreadable or invalid now (permission, torn write, deletion between
+        # the stat and the open): do not cache the failure so the next call
+        # retries, matching the pre-cache behaviour.
+        _settings_cache['mtime_ns'] = None
+        _settings_cache['data'] = {}
         return {}
-    return data if isinstance(data, dict) else {}
+    data = data if isinstance(data, dict) else {}
+    _settings_cache['mtime_ns'] = mtime_ns
+    _settings_cache['data'] = data
+    return data
 
 
 def _write_settings(data):

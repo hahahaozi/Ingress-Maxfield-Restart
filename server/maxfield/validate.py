@@ -198,8 +198,8 @@ def validate_plan(graph, portals_gno, portals_dists,
             fid = field_index.get(tuple(verts))
             if fid is None:
                 raise ValueError(
-                    "Internal error: field {0} completed by link {1} "
-                    "was not collected.".format(verts, order))
+                    "内部错误：由 link {1} 完成的 field {0} 未被收集。"
+                    .format(verts, order))
             completed.append((fid, verts))
     #
     # Link crossing check (proper crossings only; links sharing a

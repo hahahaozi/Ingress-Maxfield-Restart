@@ -34,6 +34,34 @@ _OUTGOING_LIMIT = 40
 # choose from.  A larger pool explores more decompositions, but retries
 # of dead-end divisions can grow exponentially on big portal sets.
 _SPLIT_POOL_SIZE = 3
+# Relative epsilon for the collinearity test in ``Field.get_contents``.
+# A triangle whose three vertices are (nearly) collinear has no strict
+# interior; the barycentric inside-test below mis-classifies collinear
+# points as "inside" a zero-area triangle because of floating-point
+# error, which lets ``split`` recurse forever on the same collinear
+# portals (observed on regular grids where many portals share a great
+# circle).  |sin(angle)| <= this epsilon is treated as degenerate.
+_DEGENERATE_EPS = 1e-6
+
+
+def _triangle_degenerate(v_gno):
+    """
+    Return True if the three points in ``v_gno`` (a 3x2 array of
+    gnomonic coordinates) are (nearly) collinear or coincident.
+
+    A zero-area triangle has no strict interior and can never form a
+    valid Ingress field: its outer link would pass through the middle
+    portal.  The test compares |cross| = 2*|area| against a scale-
+    invariant bound, so |sin(angle)| <= ``_DEGENERATE_EPS`` is treated
+    as degenerate regardless of the portal spacing.
+    """
+    e1 = v_gno[1] - v_gno[0]
+    e2 = v_gno[2] - v_gno[0]
+    scale = float(np.dot(e1, e1)) * float(np.dot(e2, e2))
+    if scale <= 0.0:
+        return True
+    cross = float(e1[0] * e2[1] - e1[1] * e2[0])
+    return cross * cross <= _DEGENERATE_EPS * _DEGENERATE_EPS * scale
 
 
 class DeadendError(Exception):
@@ -218,51 +246,43 @@ def add_link(graph, portal1, portal2, reversible=False):
     #
     # No options
     #
-    raise DeadendError("All portals have maximum outgoing links.")
-
-
-def _inside_triangle(vertices_pts, point):
-    """
-    Strict point-in-triangle test using barycentric coordinates.
-
-    Inputs:
-      vertices_pts :: (3,2) array of scalars
-        The three triangle vertices.
-      point :: (2,) array of scalars
-        The point to test.
-
-    Returns: inside
-      inside :: boolean
-        True if point lies strictly inside the triangle.
-    """
-    v = vertices_pts
-    area = 0.5*(-v[1, 1]*v[2, 0] + v[0, 1]*(-v[1, 0] + v[2, 0]) +
-                v[0, 0]*(v[1, 1] - v[2, 1]) + v[1, 0]*v[2, 1])
-    if area == 0:
-        return False
-    sign = 1 if area > 0 else -1
-    s_parts = [v[0, 1]*v[2, 0] - v[0, 0]*v[2, 1],
-               v[2, 1] - v[0, 1],
-               v[0, 0] - v[2, 0]]
-    t_parts = [v[0, 0]*v[1, 1] - v[0, 1]*v[1, 0],
-               v[0, 1] - v[1, 1],
-               v[1, 0] - v[0, 0]]
-    sbary = sign*(s_parts[0] + s_parts[1]*point[0] +
-                  s_parts[2]*point[1])
-    tbary = sign*(t_parts[0] + t_parts[1]*point[0] +
-                  t_parts[2]*point[1])
-    return bool((sbary > 0) and (tbary > 0) and
-                (sbary + tbary < 2.*area*sign))
+    raise DeadendError("所有 portal 的出站 link 均已达到上限。")
 
 
 def _interior_portals(portals_gno, vertices, pool):
     """
     Return the portals of ``pool`` strictly inside the triangle ``vertices``.
+
+    The barycentric test is vectorised over ``pool``.  This runs for every
+    candidate starting triangle during field generation, so the per-portal
+    Python loop it replaces is the dominant cost at scale.
     """
-    v_pts = portals_gno[vertices]
-    return [i for i in pool
-            if i not in vertices and
-            _inside_triangle(v_pts, portals_gno[i])]
+    v_gno = portals_gno[vertices]
+    if _triangle_degenerate(v_gno):
+        return []
+    area = 0.5*(-v_gno[1, 1]*v_gno[2, 0] +
+                v_gno[0, 1]*(-v_gno[1, 0] + v_gno[2, 0]) +
+                v_gno[0, 0]*(v_gno[1, 1] - v_gno[2, 1]) +
+                v_gno[1, 0]*v_gno[2, 1])
+    sign = 1
+    if area < 0:
+        sign = -1
+    s_parts = [v_gno[0, 1]*v_gno[2, 0] - v_gno[0, 0]*v_gno[2, 1],
+               v_gno[2, 1] - v_gno[0, 1],
+               v_gno[0, 0] - v_gno[2, 0]]
+    t_parts = [v_gno[0, 0]*v_gno[1, 1] - v_gno[0, 1]*v_gno[1, 0],
+               v_gno[0, 1] - v_gno[1, 1],
+               v_gno[1, 0] - v_gno[0, 0]]
+    coords = portals_gno[pool]
+    sbary = sign*(s_parts[0] + s_parts[1]*coords[:, 0] +
+                  s_parts[2]*coords[:, 1])
+    tbary = sign*(t_parts[0] + t_parts[1]*coords[:, 0] +
+                  t_parts[2]*coords[:, 1])
+    inside = ((sbary > 0) & (tbary > 0) &
+              (sbary + tbary < 2.*area*sign))
+    vert_mask = np.isin(pool, vertices)
+    inside[vert_mask] = False
+    return [int(pool[i]) for i in np.flatnonzero(inside)]
 
 
 class Field:
@@ -322,6 +342,16 @@ class Field:
         # Get coordinates of vertices and area of field
         #
         v_gno = portals_gno[self.vertices]
+        #
+        # Degenerate (collinear) triangles have no strict interior.
+        # Their barycentric coordinates are ill-defined and the test
+        # below can wrongly report collinear portals as inside, causing
+        # ``split`` to cycle forever.  Compare |cross| = 2*|area| against
+        # a scale-invariant bound (|sin(angle)| <= _DEGENERATE_EPS).
+        #
+        if _triangle_degenerate(v_gno):
+            self.contents = []
+            return
         area = 0.5*(-v_gno[1, 1]*v_gno[2, 0] +
                     v_gno[0, 1]*(-v_gno[1, 0] + v_gno[2, 0]) +
                     v_gno[0, 0]*(v_gno[1, 1] - v_gno[2, 1]) +
@@ -429,6 +459,26 @@ class Field:
         # interior portals that share the zone of this triangle.
         #
         candidates = self._zone_candidates()
+        #
+        # Reject splitter candidates that would create a degenerate
+        # (collinear) child triangle.  Such children have no strict
+        # interior and made ``split`` recurse forever on regular grids
+        # (or emit crossing "jet" links).  A splitter is usable only if
+        # it is not collinear with any of the three edges.
+        #
+        if portals_gno is not None and candidates:
+            v = portals_gno[self.vertices]
+            keep = []
+            for c in candidates:
+                c_xy = portals_gno[c]
+                if (_triangle_degenerate(np.stack([c_xy, v[1], v[2]])) or
+                        _triangle_degenerate(np.stack([v[0], v[1], c_xy])) or
+                        _triangle_degenerate(np.stack([v[0], v[2], c_xy]))):
+                    continue
+                keep.append(c)
+            candidates = keep
+        if not candidates:
+            return
         if self.existing_edges and candidates:
             scores = [self._existing_score(c) for c in candidates]
             best = max(scores)
@@ -599,7 +649,7 @@ class Field:
                  (v[1], v[2]), (v[2], v[0]), (v[2], v[1])]
         links = [link for link in links if graph.has_edge(link[0], link[1])]
         if len(links) != 3:
-            raise ValueError("Field does not have three edges!")
+            raise ValueError("field 的三条边不完整！")
         #
         # Determine which link is last and completes this field
         #

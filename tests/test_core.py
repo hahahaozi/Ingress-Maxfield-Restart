@@ -96,7 +96,7 @@ class PortalParsingTest(unittest.TestCase):
         )
         portals, warnings = parse_portal_text(text)
         self.assertEqual(len(portals), 1)
-        self.assertTrue(any('duplicate' in w for w in warnings))
+        self.assertTrue(any('重复' in w for w in warnings))
 
     def test_single_portal_parses_but_api_requires_three(self):
         # The parser itself accepts one portal; the >=3 rule lives in
@@ -107,6 +107,28 @@ class PortalParsingTest(unittest.TestCase):
     def test_unparseable_line_raises(self):
         with self.assertRaises(PortalParseError):
             parse_portal_text('garbage without coordinates\npll=1,2\n')
+
+    def test_keys_equals_and_keys_prefix_syntax(self):
+        text = (
+            '海边白帆; pll=38.031796,-78.479439; keys=1\n'
+            'B; pll=38.031745,-78.478592; keys2; sbul\n'
+            'C; pll=38.0315,-78.4773; 4\n'
+        )
+        portals, warnings = parse_portal_text(text)
+        self.assertEqual(warnings, [])
+        self.assertEqual([p['keys'] for p in portals], [1, 2, 4])
+
+    def test_parse_errors_are_chinese(self):
+        with self.assertRaises(PortalParseError) as cm:
+            parse_portal_text('海边白帆; pll=38.031796,-78.479439; bogus\n')
+        msg = str(cm.exception)
+        self.assertIn('第 1 行', msg)
+        self.assertIn('未知属性', msg)
+        self.assertNotIn('improperly formatted', msg)
+        with self.assertRaises(PortalParseError) as cm:
+            parse_portal_text('pll=91,0\n')
+        self.assertIn('纬度', str(cm.exception))
+        self.assertNotIn('latitude', str(cm.exception))
 
     def test_read_example_file(self):
         portals = read_portal_file(EXAMPLE)
@@ -563,6 +585,64 @@ class PlanBuildTest(unittest.TestCase):
         self.assertTrue(graph.has_edge(2, 0))
         self.assertFalse(graph.has_edge(0, 1))
         self.assertFalse(graph.has_edge(0, 2))
+
+    def test_degenerate_triangle_has_empty_contents(self):
+        import numpy as np
+        from server.maxfield.field import Field
+        # Three collinear vertices plus a fourth portal on the same
+        # line.  A zero-area triangle has no strict interior, so the
+        # collinear portal must NOT be reported as a split candidate.
+        gno = np.array([
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [2.0, 0.0],
+            [0.5, 0.0],
+        ])
+        field = Field((0, 1, 2))
+        field.get_contents(gno)
+        self.assertEqual(field.contents, [])
+
+    def test_non_degenerate_triangle_still_finds_contents(self):
+        import numpy as np
+        from server.maxfield.field import Field
+        gno = np.array([
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [0.0, 2.0],
+            [0.5, 0.5],
+        ])
+        field = Field((0, 1, 2))
+        field.get_contents(gno)
+        self.assertEqual(field.contents, [3])
+
+    def test_collinear_grid_does_not_recurse_forever(self):
+        import math
+        from server.maxfield.plan import Plan
+        # A regular grid makes many portals collinear (shared longitude
+        # columns).  Maximize mode used to recurse forever on the
+        # degenerate triangles this produces (RecursionError).  It must
+        # now terminate: either a valid plan, or a graceful RuntimeError
+        # (no planar plan), but never an unbounded recursion.
+        n = 60
+        rows = int(math.sqrt(n)) + 1
+        portals = []
+        for i in range(n):
+            portals.append({
+                'name': 'p{0}'.format(i),
+                'lat': 39.90 + (i // rows) * 0.0005,
+                'lon': 116.40 + (i % rows) * 0.0005,
+                'keys': 3,
+                'sbul': False,
+            })
+        plan = Plan(portals, field_strategy='maximize')
+        started = time.time()
+        try:
+            plan.optimize(num_field_iterations=20, num_cpus=1)
+        except RecursionError:
+            self.fail('maximize mode recursed forever on collinear portals')
+        except RuntimeError:
+            pass  # "no valid planar plan" is acceptable for this input
+        self.assertLess(time.time() - started, 60.0)
 
     def test_large_dual_portal_set_generates_without_stall(self):
         from server.maxfield.plan import Plan
@@ -2049,6 +2129,51 @@ class MultiSolutionTest(unittest.TestCase):
                     self.assertNotIn('api_key', json.dumps(report).lower())
                     bad = client.post('/api/report-error', json={'portals_text': 42})
                     self.assertEqual(bad.status_code, 400)
+
+    def test_api_report_error_rate_limits_flooding(self):
+        import tempfile
+        from pathlib import Path
+        from fastapi.testclient import TestClient
+        from server import app as app_module
+        from server.app import create_app
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {'MAXFIELD_DATA': tmp, 'MAXFIELD_PREWARM': '0'}), \
+                 mock.patch.object(app_module, 'MAX_REPORTS_PER_WINDOW', 2), \
+                 mock.patch.object(app_module, 'REPORT_RATE_WINDOW', 60.0):
+                with app_module._report_lock:
+                    app_module._report_timestamps.clear()
+                app = create_app(ROOT)
+                with TestClient(app) as client:
+                    payload = {'portals_text': 'A; 38.03,-78.47\nB; 38.04,-78.46',
+                               'params': {'mode': 'maximize'}, 'error': 'flood'}
+                    self.assertEqual(client.post('/api/report-error', json=payload).status_code, 200)
+                    self.assertEqual(client.post('/api/report-error', json=payload).status_code, 200)
+                    self.assertEqual(client.post('/api/report-error', json=payload).status_code, 429)
+
+    def test_api_report_error_prunes_old_reports(self):
+        import tempfile
+        from pathlib import Path
+        from fastapi.testclient import TestClient
+        from server import app as app_module
+        from server.app import create_app
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            with mock.patch.dict(os.environ, {'MAXFIELD_DATA': tmp, 'MAXFIELD_PREWARM': '0'}), \
+                 mock.patch.object(app_module, 'MAX_REPORTS', 3), \
+                 mock.patch.object(app_module, 'MAX_REPORTS_PER_WINDOW', 1000):
+                with app_module._report_lock:
+                    app_module._report_timestamps.clear()
+                app = create_app(ROOT)
+                with TestClient(app) as client:
+                    payload = {'portals_text': 'A; 38.03,-78.47\nB; 38.04,-78.46',
+                               'params': {'mode': 'maximize'}, 'error': 'prune'}
+                    for _ in range(5):
+                        res = client.post('/api/report-error', json=payload)
+                        self.assertEqual(res.status_code, 200, res.text)
+                    files = list((data_dir / 'reports').glob('*.json'))
+                    self.assertLessEqual(len(files), 3)
 
 
 class LinkOrientationTest(unittest.TestCase):

@@ -61,59 +61,16 @@ def time_callback(origins_dists, count_cut_origins):
       time_evaluator :: reference to function time_evaluator()
     """
 
-    def action_time(node):
-        """
-        Gets the action time at specified portal. The action time
-        depends on the number of outgoing links.
-
-        Inputs:
-          node :: integer
-            The portal under consideration.
-
-        Returns:
-          time :: integer
-            The time (seconds) spent linking and communicating at this
-            node
-        """
-        if node == 0:
-            # skip dummy depot
-            return 0
-        # N.B. node i corresponds to index i-1 in
-        # count_cut_origins, since count_cut_origins has no depot
-        return count_cut_origins[node-1]*_LINKTIME
-
-    def travel_time(from_node, to_node):
-        """
-        Determine the walking time between two portals.
-
-        Inputs:
-          from_index :: integer
-            The first portal
-          to_index :: integer
-            The second portal
-
-        Returns: time
-          time :: integer
-            The walking time between the two portals (seconds)
-
-        N.B. This function MUST return a plain Python int (not a numpy
-        scalar), because its return value is used by the OR-Tools
-        routing callbacks, which fail to convert numpy.float64 to the
-        C++ int64 they expect (see issue: pybind11 "OverflowError" at
-        CloseModelWithParameters).
-            """
-        return int(origins_dists[from_node][to_node] / _WALKSPEED)
-
     #
-    # Pre-compute total time.
+    # Pre-compute total time.  action_time(node) is 0 for the dummy depot
+    # and count_cut_origins[node-1]*_LINKTIME otherwise; travel_time is the
+    # integer walking distance.  Both are vectorised into a single (M, M)
+    # array so the OR-Tools callback below is one array lookup instead of a
+    # nested dict built with a Python double loop.
     #
-    _total_time = {}
-    for from_node in range(len(origins_dists)):
-        _total_time[from_node] = {}
-        for to_node in range(len(origins_dists)):
-            _total_time[from_node][to_node] = \
-                (action_time(from_node) +
-                 travel_time(from_node, to_node))
+    action = np.zeros(len(origins_dists), dtype=int)
+    action[1:] = np.asarray(count_cut_origins, dtype=int) * _LINKTIME
+    _total_time = action[:, None] + (origins_dists // _WALKSPEED)
 
     def time_evaluator(manager, from_index, to_index):
         """
@@ -132,7 +89,9 @@ def time_callback(origins_dists, count_cut_origins):
         """
         from_node = manager.IndexToNode(int(from_index))
         to_node = manager.IndexToNode(int(to_index))
-        return int(_total_time[from_node][to_node])
+        # N.B. MUST return a plain Python int: OR-Tools callbacks fail to
+        # convert numpy scalars to the C++ int64 they expect.
+        return int(_total_time[from_node, to_node])
 
     return time_evaluator
 
@@ -363,7 +322,7 @@ class Router:
         solution = routing.SolveFromAssignmentWithParameters(
             naive_solution, search_parameters)
         if not solution:
-            raise ValueError("No valid assignments found")
+            raise ValueError("未找到有效的路线分配方案。")
         #
         # Package results
         #

@@ -85,7 +85,8 @@ def gnomonic_proj(LL):
     # from centroid larger than 90 degrees)
     #
     if np.any(cos_c < 0.):
-        raise ValueError("Portals are too separated. They must all lie in single hemisphere.")
+        raise ValueError(
+            "portal 之间相距过远，必须全部位于同一半球内。")
     #
     # Gnomonic projection
     #
